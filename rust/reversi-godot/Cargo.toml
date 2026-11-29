@@ -7,6 +7,6 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-godot = "0.4.5"
+godot = "0.5.5"
 reversi-engine = { path = "../reversi-engine" }
 reversi-ai = { path = "../reversi-ai" }
