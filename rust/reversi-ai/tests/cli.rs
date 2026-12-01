@@ -379,10 +379,8 @@ fn cli_loads_python_winner_empty_artifact_and_rejects_frozen_format_one() {
     legacy["provenance"]["trainer_version"] = serde_json::json!("reversi-ai-pattern-training-v1");
     legacy.as_object_mut().unwrap().remove("score_contract");
     legacy.as_object_mut().unwrap().remove("artifact_digest");
-    use sha2::{Digest, Sha256};
-    legacy["artifact_digest"] = serde_json::json!(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&legacy).unwrap())
+    legacy["artifact_digest"] = serde_json::json!(reversi_ai::eval::sha256_hex(
+        serde_json::to_vec(&legacy).unwrap()
     ));
     let path = std::env::temp_dir().join(format!(
         "reversi-ai-legacy-artifact-{}.json",

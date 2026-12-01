@@ -6,6 +6,18 @@ pub mod trained;
 
 use reversi_engine::board::Board;
 use reversi_engine::types::Color;
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
+
+/// Returns the lowercase hexadecimal SHA-256 digest of the bytes.
+pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(&mut hex, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    hex
+}
 
 /// Score breakdown for human-readable explanation.
 #[derive(Debug, Clone, Copy, Default)]
