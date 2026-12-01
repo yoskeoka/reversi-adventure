@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use rand::Rng;
+use rand::{Rng, RngExt};
 
 use crate::game::Game;
 use crate::types::{GameStatus, Position};
