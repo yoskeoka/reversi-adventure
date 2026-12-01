@@ -11,7 +11,7 @@ use reversi_engine::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::{stable_context_fingerprint, BoardEvaluator, EvalFactors, EvalResult};
+use super::{sha256_hex, stable_context_fingerprint, BoardEvaluator, EvalFactors, EvalResult};
 
 pub const IDENTITY: &str = "reversi-ai-pattern-table32-v1";
 pub const PARTIAL_IDENTITY: &str = "reversi-ai-pattern-table32-partial-v1";
@@ -69,10 +69,7 @@ fn catalog() -> &'static Catalog {
 }
 
 fn digest(value: &Value) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(value).expect("JSON serializes"))
-    )
+    sha256_hex(serde_json::to_vec(value).expect("JSON serializes"))
 }
 
 pub fn catalog_digest() -> String {

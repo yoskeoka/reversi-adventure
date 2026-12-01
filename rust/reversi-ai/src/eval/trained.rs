@@ -9,7 +9,7 @@ use reversi_engine::{board::Board, types::Color};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::{stable_context_fingerprint, BoardEvaluator, EvalFactors, EvalResult};
+use super::{sha256_hex, stable_context_fingerprint, BoardEvaluator, EvalFactors, EvalResult};
 use crate::eval::pattern::{
     catalog_digest, extract_features, feature, FINAL_DISC_DIFFERENTIAL_MAX, PATTERN_FEATURE_COUNT,
     PATTERN_FORMAT_VERSION, PATTERN_PHASE_COUNT,
@@ -252,7 +252,7 @@ fn validate_provenance(value: &Value) -> Result<(), TrainedEvaluatorError> {
 
 fn digest(value: &Value) -> String {
     let bytes = serde_json::to_vec(value).expect("JSON value serializes");
-    format!("{:x}", Sha256::digest(bytes))
+    sha256_hex(bytes)
 }
 
 fn digest_u64(digest: &str) -> u64 {

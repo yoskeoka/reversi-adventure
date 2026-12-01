@@ -1,4 +1,5 @@
 use reversi_ai::config::AiConfig;
+use reversi_ai::eval::sha256_hex;
 use reversi_ai::eval::strategic::StrategicEvaluator;
 use reversi_ai::eval::trained::TrainedEvaluator;
 use reversi_ai::eval::BoardEvaluator;
@@ -6,7 +7,6 @@ use reversi_ai::search::{SearchBudget, SearchEngine, SearchOutcome};
 use reversi_engine::board::Board;
 use reversi_engine::types::{Color, Position};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, BufRead};
 use std::time::{Duration, Instant};
@@ -190,7 +190,7 @@ fn main() -> Result<(), String> {
         .as_ref()
         .map(|path| {
             std::fs::read(path)
-                .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+                .map(sha256_hex)
                 .map_err(|error| format!("{path}: {error}"))
         })
         .transpose()?;
@@ -218,7 +218,7 @@ fn main() -> Result<(), String> {
         };
         let result =
             engine.search_with_budget(&board, color, evaluator.as_ref(), &args.config, &budget);
-        let board_digest = format!("{:x}", Sha256::digest(board_flat.as_bytes()));
+        let board_digest = sha256_hex(board_flat.as_bytes());
         let pv = result.pv.into_iter().map(move_name).collect::<Vec<_>>();
         let mut output = json!({
             "board_digest": board_digest,
