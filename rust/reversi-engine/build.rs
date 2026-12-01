@@ -1,4 +1,5 @@
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::fs;
 
 fn main() {
@@ -14,7 +15,10 @@ fn main() {
     ] {
         println!("cargo:rerun-if-changed={file}");
         let bytes = fs::read(file).unwrap_or_else(|err| panic!("{file}: {err}"));
-        let actual = format!("{:x}", Sha256::digest(bytes));
+        let mut actual = String::with_capacity(64);
+        for byte in Sha256::digest(bytes) {
+            write!(&mut actual, "{byte:02x}").expect("writing to String cannot fail");
+        }
         assert_eq!(actual, expected, "XOT source digest mismatch for {file}");
     }
 }
