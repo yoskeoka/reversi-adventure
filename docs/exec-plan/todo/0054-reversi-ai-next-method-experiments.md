@@ -230,7 +230,7 @@ offline再構成が上限内で完了すれば学習サイクルの成立を確�
   各phaseと完成game/label/Adam step/export提案をatomic receipt/checkpointで保存する。
   step checkpointはweights/m/v/count/alpha/counters/次cursor/RNGと前decessor digestを含む。
 - 起動時に既知の各総数と上限を表示し、stderrへ
-  `table32 phase=PHASE unit=UNIT completed=N total=T elapsed_seconds=S status=STATUS`
+  `table32 phase=PHASE unit=UNIT completed=N total=T elapsed_seconds=S status=STATUS elapsed=DURATION`
   をflushする。step/game/query/labelが完成単位で、通常出力は `--progress-every`
   正整数（既定1）、phase境界・停止・完了は常時表示する。protocol stdoutやdigestへ混ぜない。
 - timeout、不正手、未完局、未完探索、非有限値、改変、split漏洩、資源超過は失敗として保存する。

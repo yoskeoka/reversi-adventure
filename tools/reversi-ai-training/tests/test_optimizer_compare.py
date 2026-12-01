@@ -1,6 +1,8 @@
 """Small end-to-end arithmetic/receipt fixtures; never production batches."""
 import argparse
 import copy
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -17,6 +19,19 @@ import training as tr
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_progress_uses_same_elapsed_measurement_and_freezes_formatter_source(self):
+        output = io.StringIO()
+        with mock.patch.object(compare.time, "monotonic", side_effect=[10.0, 972.222]):
+            progress = compare.Progress({"batch": 1, "epochs": 1}, 1)
+            with contextlib.redirect_stderr(output):
+                progress.emit("optimization", {"epoch": 1, "step": 1})
+        self.assertEqual(output.getvalue(),
+            "optimizer-compare phase=optimization epoch=1/1 batch=1/1 games=0/40 "
+            "elapsed_seconds=962.222 elapsed=16m02s\n")
+        sources = compare.source_hashes()
+        self.assertEqual(sources["progress_time.py"],
+                         tr.sha256_file(Path(compare.__file__).with_name("progress_time.py")))
+
     def fixture(self, root, *, match_led=False):
         path = Path(tr.__file__).parent/'fixtures/tiny-winner-empty-manifest.json'
         manifest = tr.read_json(path)

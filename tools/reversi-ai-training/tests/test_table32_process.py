@@ -30,6 +30,13 @@ def _alive(pid):
 
 @unittest.skipUnless(sys.platform == "linux", "Linux resource supervision contract")
 class Table32ProcessTests(unittest.TestCase):
+    def test_progress_line_keeps_machine_fields_and_appends_duration(self):
+        for status in ("running", "complete", "failed"):
+            with self.subTest(status=status):
+                self.assertEqual(process.progress_line("generation", "game-1", 1, 2, 962.222, status),
+                    f"table32 phase=generation unit=game-1 completed=1 total=2 "
+                    f"elapsed_seconds=962.222 status={status} elapsed=16m02s")
+
     def test_live_worker_metrics_available(self):
         metrics = process.process_resources(os.getpgrp(), os.getpid())
         self.assertGreater(metrics["producer_rss_kib"], 0)

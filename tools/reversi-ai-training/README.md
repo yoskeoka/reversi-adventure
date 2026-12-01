@@ -691,8 +691,11 @@ rtk make pattern-optimizer-verify OPTIMIZER_RUN_ROOT="$COMPARISON_ROOT"
 から利用できる。各operationの`--help`で引数を確認できる。
 prepareは0051と0019の保存証跡を再構成するため、対戦を起動しなくても時間がかかる。
 run開始前にrequested epochs・既知最大batch数・比較/Oracle予定局数を表示する。
-進捗形式は`optimizer-compare phase=... epoch=E/Emax batch=B/Btotal games=G/Gtotal elapsed_seconds=S`。
+進捗形式は`optimizer-compare phase=... epoch=E/Emax batch=B/Btotal games=G/Gtotal elapsed_seconds=S elapsed=DURATION`。
 batch出力の既定間隔は10で、phase境界・epoch境界・完成局は必ず出力する。
+`elapsed_seconds`と`elapsed`は同じmonotonic測定値を使う。`elapsed`は秒未満を切り捨て、
+`0s`、`59s`、`1m00s`、`1h00m00s`、`1d00h00m00s`のように最大単位から表示する。
+先頭単位はゼロ埋めせず、途中の単位と秒は二桁にする。
 
 上限は20epochs・教師3,364行・B vs A20局・B vs Oracle最大20局。patience既定5で
 整数validation MSEの改善なしなら停止する。整数exportがAのvalidationを厳密に改善しなければ
@@ -870,7 +873,10 @@ producer RSSは既定262144KiB、子process群は1572864KiBの観測上限で停
 `attempts/` に設定・資源・累積課金・失敗とログdigest、`units/` に連鎖receipt/state、
 rootにmanifest/snapshot、candidate artifact、screening/reportとexposure keysを保管する。
 通常進捗の `--progress-every` は正整数で既定1。stderr形式は
-`table32 phase=PHASE unit=UNIT completed=N total=T elapsed_seconds=S status=STATUS`。
+`table32 phase=PHASE unit=UNIT completed=N total=T elapsed_seconds=S status=STATUS elapsed=DURATION`。
+`elapsed_seconds`と`elapsed`は同じmonotonic測定値を使う。`elapsed`は秒未満を切り捨て、
+`0s`、`59s`、`1m00s`、`1h00m00s`、`1d00h00m00s`のように最大単位から表示する。
+先頭単位はゼロ埋めせず、途中の単位と秒は二桁にする。
 phase境界・停止・完了は間隔によらず表示する。
 
 リソースの限られた環境では、prepareに `--phase-start 40 --phase-end 49

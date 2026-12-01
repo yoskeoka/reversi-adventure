@@ -17,6 +17,7 @@ import table32_model as model
 import table32_optimizer as optimizer
 import table32_oracle_compat as oracle_compat
 import table32_store as st
+from progress_time import format_elapsed
 import training
 
 
@@ -878,7 +879,9 @@ def run(args):
                        ("planned-training-steps",phase_count*config_value(manifest,"max_steps")),
                        ("planned-export-proposals",phase_count*config_value(manifest,"max_proposals")),
                        ("planned-matches",0 if manifest["settings"].get("training_only", False) else 200 if args.extend_to_200 else 20)):
-        print(f"table32 phase=input-verification unit={unit} completed=0 total={total} elapsed_seconds=0.000 status=planned",file=sys.stderr,flush=True)
+        print(f"table32 phase=input-verification unit={unit} completed=0 total={total} "
+              f"elapsed_seconds=0.000 status=planned elapsed={format_elapsed(0.0)}",
+              file=sys.stderr, flush=True)
     def worker(attempt):
         import contextlib
         with (attempt/"input-verification.stderr").open("w") as log:

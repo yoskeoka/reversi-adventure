@@ -15,6 +15,7 @@ import optimizer_compare_matches as matches
 import production_cycle as cycle
 import reinforcement as rf
 import training as tr
+from progress_time import format_elapsed
 
 PHASES = ('input-verification', 'control-reproduction', 'optimization',
           'integer-selection', 'matches', 'offline-verification')
@@ -60,15 +61,18 @@ class Progress:
 
     def emit(self, phase, state=None, games=0, total=40):
         state = state or {}
+        elapsed = time.monotonic() - self.started
         print(f"optimizer-compare phase={phase} epoch={state.get('epoch', 0)}/{self.config['epochs']} "
               f"batch={state.get('step', 0)}/{self.batches} games={games}/{total} "
-              f"elapsed_seconds={time.monotonic()-self.started:.3f}", file=sys.stderr, flush=True)
+              f"elapsed_seconds={elapsed:.3f} elapsed={format_elapsed(elapsed)}",
+              file=sys.stderr, flush=True)
 
 
 def source_hashes():
     return {name: tr.sha256_file(Path(__file__).with_name(name)) for name in (
         'optimizer_compare.py', 'optimizer_adam.py', 'optimizer_compare_inputs.py',
-        'optimizer_compare_matches.py', 'training.py', 'reinforcement.py', 'production_cycle.py', 'pilot.py')}
+        'optimizer_compare_matches.py', 'training.py', 'reinforcement.py', 'production_cycle.py', 'pilot.py',
+        'progress_time.py')}
 
 
 def prepare(args):

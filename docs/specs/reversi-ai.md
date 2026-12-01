@@ -260,10 +260,16 @@ shuffle/RNG state, next cursor, best epoch and patience. Resume verifies prior
 phase outputs and restarts only unfinished work; changed learning settings
 require a new attempt. Failure preserves completed checkpoints and diagnostics.
 Progress is `optimizer-compare phase=... epoch=E/Emax batch=B/Btotal
-games=G/Gtotal elapsed_seconds=S`; batch interval defaults to 10 and is
-selectable with `--progress-every`. Phase boundaries and completed games always
-emit progress. The requested epochs, maximum batch and game counts are printed
-before execution. Limits are 20 epochs, 3,364 teachers and 20 games per match.
+games=G/Gtotal elapsed_seconds=S elapsed=DURATION`; batch interval defaults to
+10 and is selectable with `--progress-every`. Phase boundaries and completed
+games always emit progress. The requested epochs, maximum batch and game counts
+are printed before execution. Limits are 20 epochs, 3,364 teachers and 20 games
+per match.
+
+`elapsed_seconds` and `elapsed` use the same monotonic measurement. `elapsed`
+discards fractional seconds and uses the largest applicable unit: `0s`, `59s`,
+`1m00s`, `1h00m00s`, or `1d00h00m00s`. The leading unit is not zero-padded;
+remaining units and seconds use two digits.
 
 Reports record A/B training seconds, phase counts, changed/nonzero/saturated
 weights, float and exported train/validation MSE and parameters whose changes
@@ -2332,8 +2338,11 @@ acceptance.
   各phaseと完成game/label/Adam step/export提案をatomic receipt/checkpointで保存する。
   step checkpointはweights/m/v/count/alpha/counters/次cursor/RNGと前decessor digestを含む。
 - 起動時に既知の各総数と上限を表示し、stderrへ
-  `table32 phase=PHASE unit=UNIT completed=N total=T elapsed_seconds=S status=STATUS`
-  をflushする。step/game/query/labelが完成単位で、通常出力は `--progress-every`
+  `table32 phase=PHASE unit=UNIT completed=N total=T elapsed_seconds=S status=STATUS elapsed=DURATION`
+  をflushする。`elapsed_seconds` と `elapsed` は同じmonotonic測定値から計算し、`elapsed` は
+  秒未満を切り捨てて最大単位から秒までを示す（`0s`、`59s`、`1m00s`、`1h00m00s`、
+  `1d00h00m00s`）。先頭単位はゼロ埋めせず、途中の単位と秒は二桁にする。
+  step/game/query/labelが完成単位で、通常出力は `--progress-every`
   正整数（既定1）、phase境界・停止・完了は常時表示する。protocol stdoutやdigestへ混ぜない。
 - timeout、不正手、未完局、未完探索、非有限値、改変、split漏洩、資源超過は失敗として保存する。
   失敗を教師・負け・引分に読み替えない。failure.jsonにphase/unit/実効設定/理由/commit/ログdigestを残す。
