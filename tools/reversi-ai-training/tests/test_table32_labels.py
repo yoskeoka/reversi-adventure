@@ -76,7 +76,7 @@ class LabelTests(unittest.TestCase):
                     move, score = calibration[problem]
                     depth = 2
                 else:
-                    time.sleep(3 if mode == 'timeout' else 0)
+                    time.sleep(10 if mode == 'timeout' else 0)
                     assert len(problem) == 65 and problem[-1] == 'X'
                     board = problem[:64].translate(str.maketrans('XO-', 'BW.'))
                     move = oracle.legal_moves(board, 'B')[0]
@@ -174,7 +174,7 @@ class LabelTests(unittest.TestCase):
         self.assertIn("runtime resources changed", evidence["reason"], failure.stderr)
 
     def test_timeout_then_recover_without_regenerating_finished_batch(self):
-        self.prepare("--timeout-seconds", "1")
+        self.prepare("--timeout-seconds", "4")
         self.cli("run", "--phase-end", "0")
         mode = self.cwd / "mode"
         mode.write_text("timeout")
