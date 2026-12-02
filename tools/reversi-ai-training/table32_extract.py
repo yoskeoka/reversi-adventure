@@ -14,7 +14,8 @@ import table32_store as st
 
 def build(games, labels, specs, folder, *, early_limit, limits=None, target_phases=None,
           expected_prefixes=None, trusted_import_count=0, train_collision_priority=False,
-          opening_coverage=False, fixed_rows=(), coverage_minima=None, reserved_keys=()):
+          opening_coverage=False, fixed_rows=(), coverage_minima=None, reserved_keys=(),
+          scale_minima=None, prior_coverage=None, excluded_keys=(), on_phase=None):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     selected = tuple(range(60)) if target_phases is None else tuple(target_phases)
@@ -33,21 +34,34 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
     rejected_reserved, reached = collections.Counter(), collections.Counter()
     adopted_games = collections.defaultdict(set)
     reserved = set(reserved_keys)
+    excluded = set(excluded_keys)
+    scaling = scale_minima is not None
+    breakdown = collections.defaultdict(collections.Counter)
+    prefix_games = collections.defaultdict(set)
+    pattern_coverage = {}
     with tempfile.TemporaryDirectory(prefix="table32-split-") as temporary:
         db = sqlite3.connect(str(Path(temporary) / "rows.sqlite"))
         db.execute("PRAGMA cache_size=-8192")
-        db.execute("CREATE TABLE rows (ordinal INTEGER PRIMARY KEY, id TEXT UNIQUE, key TEXT, split TEXT, phase INTEGER, value TEXT)")
+        db.execute("CREATE TABLE rows (ordinal INTEGER PRIMARY KEY, id TEXT UNIQUE, key TEXT, split TEXT, phase INTEGER, prefix INTEGER, value TEXT)")
         def add(row):
             if row["phase"] not in selected:
                 return
-            raw_counts[(row["split"], row["phase"])] += 1
-            if row["prefix_length"] is not None:
-                raw_prefix[(row["split"],row["prefix_length"])]+=1
+            split, phase, length = row["split"], row["phase"], row["prefix_length"]
+            raw_counts[(split, phase)] += 1
+            if length is not None:
+                raw_prefix[(split,length)]+=1
+            if scaling:
+                breakdown[(split, phase, length)]["raw_rows"] += 1
             if row["canonical_key"] in reserved:
-                rejected_reserved[(row["split"], row["phase"])] += 1
+                rejected_reserved[(split, phase)] += 1
+                if scaling:
+                    breakdown[(split, phase, length)]["reserved_rows"] += 1
                 return
-            db.execute("INSERT INTO rows(id,key,split,phase,value) VALUES (?,?,?,?,?)",
-                       (row["id"], row["canonical_key"], row["split"], row["phase"], st.blob(row).decode()))
+            if scaling and row["canonical_key"] in excluded:
+                breakdown[(split, phase, length)]["exposure_rows"] += 1
+                return
+            db.execute("INSERT INTO rows(id,key,split,phase,prefix,value) VALUES (?,?,?,?,?,?)",
+                       (row["id"], row["canonical_key"], split, phase, length, st.blob(row).decode()))
         game_count = 0
         for game_count, game in enumerate(games, 1):
             st.require(game_count <= len(specs) and game["spec"] == specs[game_count-1],
@@ -68,11 +82,13 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
                 # Only the selected opening belongs to this phase/split. Later
                 # decisions remain exposures but cannot leak into another split.
                 rows = rows[:1]
-            if coverage_minima is not None:
+            if coverage_minima is not None or scaling:
                 spec = game["spec"]
                 run_games[(spec["split"], spec["prefix_length"])] += 1
-                for phase in {row["phase"] for row in rows}:
+                for phase in {row["phase"] for row in rows if row["phase"] in selected}:
                     reached[(spec["split"], phase)] += 1
+                    if scaling:
+                        breakdown[(spec["split"], phase, spec["prefix_length"])]["reached_games"] += 1
             for row in rows:
                 add(row)
         st.require(game_count == len(specs), "generation incomplete")
@@ -101,8 +117,10 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
             "GROUP BY rows.split,rows.phase")} if coverage_minima is not None else {}
         db.commit()
         paths = {}
+        completed = 0
         for split in ("train", "validation", "test"):
             for phase in range(60):
+                address_counts = collections.Counter() if scaling and split == "train" and phase in selected else None
                 path = folder / f"{split}-{phase:02d}.jsonl"
                 with path.open("wb") as stream:
                     query = ("SELECT rows.value FROM rows JOIN first_row f ON rows.ordinal=f.ordinal "
@@ -114,20 +132,36 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
                         row["features"] = model.features(row["board"], row["side"])
                         stream.write(st.blob(row))
                         counts[(split, phase)] += 1
-                        if coverage_minima is not None and row["game_id"] is not None:
+                        if (coverage_minima is not None or scaling) and row["game_id"] is not None:
                             adopted_games[(split, phase)].add(row["game_id"])
+                        if scaling:
+                            key = (split, phase, row["prefix_length"])
+                            breakdown[key]["unique_rows"] += 1
+                            if row["game_id"] is not None:
+                                prefix_games[key].add(row["game_id"])
+                        if address_counts is not None:
+                            address_counts.update(row["features"])
                         side_counts[(split,row["side"])]+=1
                         if row["prefix_length"] is not None:
                             prefix[(split, row["prefix_length"])] += 1
                 paths[path.name] = st.pin(path)["sha256"]
+                if address_counts is not None:
+                    pattern_coverage[phase] = {"observed_addresses": len(address_counts),
+                        "address_occurrence_histogram": {str(k): v for k, v in
+                            sorted(collections.Counter(address_counts.values()).items())}}
+                if on_phase is not None and phase in selected:
+                    completed += 1
+                    on_phase(f"{phase:02}-{split}", completed, len(selected) * len(inputs.SPLIT_COUNTS))
         with (folder / "excluded.jsonl").open("wb") as stream:
-            query = ("SELECT rows.id,rows.key,rows.split,c.key IS NOT NULL FROM rows "
+            query = ("SELECT rows.id,rows.key,rows.split,c.key IS NOT NULL,rows.phase,rows.prefix FROM rows "
                      "JOIN first_row f ON rows.key=f.key AND rows.split=f.split "
                      "LEFT JOIN collisions c ON rows.key=c.key "
                      "LEFT JOIN train_priority t ON rows.key=t.key "
                      "WHERE (c.key IS NOT NULL AND NOT (t.key IS NOT NULL AND rows.split='train')) "
                      "OR rows.ordinal<>f.ordinal ORDER BY rows.ordinal")
-            for identifier, key, split, collision in db.execute(query):
+            for identifier, key, split, collision, phase, length in db.execute(query):
+                if scaling:
+                    breakdown[(split, phase, length)]["duplicate_rows"] += 1
                 stream.write(st.blob({"id": identifier, "key": key, "split": split,
                     "reason": "cross-split-canonical-collision" if collision else "within-split-canonical-duplicate"}))
         with (folder / "exposure-keys.jsonl").open("wb") as stream:
@@ -162,6 +196,15 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
                     "reserved_phase_rows": {s: {str(p): rejected_reserved[(s, p)] for p in selected}
                                             for s in coverage_minima},
                     "test_unavailable": [p for p in selected if not counts[("test", p)]]}
+    if scaling:
+        shortages, scale_coverage = _scale_coverage(
+            selected, scale_minima, prior_coverage or {}, breakdown, prefix_games,
+            adopted_games, pattern_coverage)
+        status = ("training-phase-unavailable" if missing else
+                  "input-coverage-unavailable" if shortages else "ready")
+        coverage.update(coverage_shortages=shortages, scale_coverage=scale_coverage,
+                        fixed_opening_labels=fixed_count,
+                        test_unavailable=[p for p in selected if not counts[("test", p)]])
     return {"outputs": paths, "games": game_count, "early_labels": label_count,
             "raw_phase_rows": {s: {str(p): raw_counts[(s,p)] for p in range(60)} for s in ("train", "validation", "test")},
             "phase_rows": {s: {str(p): counts[(s,p)] for p in range(60)} for s in ("train", "validation", "test")},
@@ -173,6 +216,47 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
                 "fixed_zero_phases": [0] if 0 in selected else []} if opening_coverage else {}),
             "split_missing": split_missing, "prefix_missing": prefix_missing,
             **coverage, "status": status}
+
+
+def _scale_coverage(phases, minima, prior, breakdown, prefix_games, adopted_games,
+                    pattern_coverage):
+    fields = ("raw_rows", "unique_rows", "reached_games", "adopted_games",
+              "duplicate_rows", "reserved_rows", "exposure_rows")
+    prefixes = collections.defaultdict(list)
+    for (split, phase, length), counts in breakdown.items():
+        key = (split, phase, length)
+        prefixes[(split, phase)].append(("fixed" if length is None else str(length), {
+            **{name: counts[name] for name in fields},
+            "adopted_games": len(prefix_games[key]),
+        }))
+    report, shortages = {}, []
+    for phase in phases:
+        by_split = report[str(phase)] = {}
+        for split in inputs.SPLIT_COUNTS:
+            by_prefix = dict(prefixes[(split, phase)])
+            summary = {name: sum(entry[name] for entry in by_prefix.values()) for name in fields}
+            summary["adopted_games"] = len(adopted_games[(split, phase)])
+            previous = prior.get(str(phase), {}).get(split, {})
+            previous_prefixes = previous.get("prefixes", {})
+            for length in sorted(by_prefix.keys() | previous_prefixes.keys()):
+                entry = by_prefix.setdefault(length, dict.fromkeys(fields, 0))
+                prior_entry = previous_prefixes.get(length, {})
+                entry.update({f"net_{name}": entry[name] - prior_entry.get(name, 0)
+                              for name in fields})
+            summary.update({f"net_{name}": value - previous.get(name, 0)
+                            for name, value in summary.items()})
+            summary["prefixes"] = by_prefix
+            if split == "train":
+                summary.update(pattern_coverage[phase])
+                summary["net_observed_addresses"] = (
+                    summary["observed_addresses"] - previous.get("observed_addresses", 0))
+            by_split[split] = summary
+            floor = minima.get(str(phase), {}).get(split, {"rows": 0, "games": 0})
+            if summary["unique_rows"] < floor["rows"] or summary["adopted_games"] < floor["games"]:
+                shortages.append({"phase": phase, "split": split,
+                                  "minimum_rows": floor["rows"], "minimum_games": floor["games"],
+                                  "adopted": summary["unique_rows"], "adopted_games": summary["adopted_games"]})
+    return shortages, report
 
 
 def phase_rows(folder, split, phase):

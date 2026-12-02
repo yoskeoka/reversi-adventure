@@ -194,7 +194,7 @@ def prepare(args):
                    and "--fallback-artifact" in help_result.stdout,
                    "candidate executable does not support partial table32 and fallback")
     seed=training.require_int(args.seed,"seed",0,2**64-1)
-    producer = clean_commit()
+    producer = getattr(args, "scale_producer", None) or clean_commit()
     baseline = st.pin(checkout / "models/trained/0019-20261020-02.json")
     st.require(baseline["sha256"] == st.BASELINE_SHA, "adopted S0 changed")
     if "data_0058" in config:
@@ -300,18 +300,18 @@ class MissingUnit(Exception):
 
 class Driver:
     """One event program used by execution and process-free semantic replay."""
-    def __init__(self, root, manifest, *, execute=False, every=1, attempt=None, providers=None, resume_from=None):
+    def __init__(self, root, manifest, *, execute=False, every=1, attempt=None, providers=None, resume_from=None, progress=None):
         self.root, self.m = Path(root), manifest
-        self.journal = st.Journal(root, manifest, every)
+        self.journal = st.Journal(root, manifest, every, progress=progress)
         self.existing = iter(self.journal.entries())
         self.execute, self.attempt, self.providers = execute, attempt, providers
         self.at_end = False
         self.resume_from = resume_from
 
     def unit(self, phase, name, produce, validate, n=1, total=1):
-        self.journal.progress(phase, name, n-1, total,
+        self.journal.progress(phase, name, max(0, n-1), total,
                               "running" if n == 1 or self.journal.phase != phase else "saved")
-        if self.attempt:
+        if self.attempt and self.journal.report_progress is None:
             st.atomic(self.attempt / "progress.json", {"phase": phase, "unit": name})
         try:
             entry = next(self.existing) if not self.at_end else None
@@ -543,22 +543,55 @@ def learn_phases(driver, folder):
     return phase_weights, phase_diagnostics, None
 
 
-def cycle(driver, snapshot, *, extend=False):
-    m, root, config = driver.m, driver.root, driver.m["settings"]
+def decision_check(driver, identifier, board, side, value, setting, kind="teacher", *, candidate_pin=None):
     import table32_players as players
+
+    m, config = driver.m, driver.m["settings"]
+    partial = "target_phases" in config
+    effective = {**setting,"time_limit_ms":config["time_limit_ms"],"node_limit":config["node_limit"]}
+    if kind == "teacher" and "teacher_exact_solver_empty_squares" in config:
+        effective["exact_solver_empty_squares"] = config["teacher_exact_solver_empty_squares"]
+    pins = ({"executable":m["candidate_executable"],
+             "artifact":candidate_pin if kind=="candidate" else m["baseline"]}
+            if m["input_kind"]=="production" else None)
+    if pins is not None and kind == "candidate" and partial:
+        pins["fallback"] = m["baseline"]
+    return players.validate_raw_decision(identifier,board,side,value,effective,expected_pins=pins,
+                expected_evaluator=("trained-table32-partial" if partial else "trained-table32")
+                if kind=="candidate" else "trained")
+
+
+def generate_games(driver, generation_plan, *, choose=None):
+    m, root, config = driver.m, driver.root, driver.m["settings"]
+    if choose is None:
+        choose, _ = production_providers(driver)
+    def check(identifier, board, side, value, setting):
+        return decision_check(driver, identifier, board, side, value, setting)
+
+    gen_start = driver.journal.cursor
+    for index, spec in enumerate(generation_plan):
+        def generate():
+            import table32_game_checkpoint
+            checkpoint = table32_game_checkpoint.GameDecisions(
+                root, m, spec, lambda i,b,s,c: choose("teacher",i,b,s,c), check)
+            return inputs.generate_game(spec, checkpoint, limits=config)
+        def validate_game(game):
+            st.require(game["spec"] == spec, "game plan changed")
+            inputs.replay_game(game, limits=config)
+            for turn, row in enumerate(game["decisions"]):
+                check(f"{spec['game_id']}-{turn:03}",row["board"],row["side"],row,inputs.TEACHER_SETTINGS)
+        driver.unit("generation", spec["game_id"], generate, validate_game,index+1,len(generation_plan))
+    return gen_start, driver.journal.cursor
+
+
+def cycle(driver, snapshot, *, extend=False):
+    import table32_players as players
+
+    m, root, config = driver.m, driver.root, driver.m["settings"]
     candidate_pin = None
     def check(identifier, board, side, value, setting, kind="teacher"):
-        effective = {**setting,"time_limit_ms":config["time_limit_ms"],"node_limit":config["node_limit"]}
-        if kind == "teacher" and "teacher_exact_solver_empty_squares" in config:
-            effective["exact_solver_empty_squares"] = config["teacher_exact_solver_empty_squares"]
-        pins = ({"executable":m["candidate_executable"],
-                 "artifact":candidate_pin if kind=="candidate" else m["baseline"]}
-                if m["input_kind"]=="production" else None)
-        if pins is not None and kind == "candidate" and partial:
-            pins["fallback"] = m["baseline"]
-        return players.validate_raw_decision(identifier,board,side,value,effective,expected_pins=pins,
-                    expected_evaluator=("trained-table32-partial" if partial else "trained-table32")
-                    if kind=="candidate" else "trained")
+        return decision_check(driver, identifier, board, side, value, setting, kind,
+                              candidate_pin=candidate_pin)
     choose, solve = (driver.providers if driver.providers is not None else production_providers(driver))
     driver.computed("input-verification", "snapshot", {"snapshot_digest": m["snapshot_digest"],
                      "limits": m["limits"], "acceptance_reservation": m.get("acceptance_reservation", "not-yet-selected")})
@@ -625,20 +658,7 @@ def cycle(driver, snapshot, *, extend=False):
         driver.computed("teacher-preflight", "complete", inputs.validate_preflight(roots, decisions, queries, labels, limits=config))
     if hasattr(driver,"close_players"):
         driver.close_players()
-    gen_start = driver.journal.cursor
-    for index, spec in enumerate(generation_plan):
-        def generate():
-            import table32_game_checkpoint
-            checkpoint = table32_game_checkpoint.GameDecisions(
-                root, m, spec, lambda i,b,s,c: choose("teacher",i,b,s,c), check)
-            return inputs.generate_game(spec, checkpoint, limits=config)
-        def validate_game(game):
-            st.require(game["spec"] == spec, "game plan changed")
-            inputs.replay_game(game, limits=config)
-            for turn, row in enumerate(game["decisions"]):
-                check(f"{spec['game_id']}-{turn:03}",row["board"],row["side"],row,inputs.TEACHER_SETTINGS)
-        driver.unit("generation", spec["game_id"], generate, validate_game,index+1,len(generation_plan))
-    gen_end = driver.journal.cursor
+    gen_start, gen_end = generate_games(driver, generation_plan, choose=choose)
     if hasattr(driver,"close_players"):
         driver.close_players()
     label_start = driver.journal.cursor
@@ -653,31 +673,58 @@ def cycle(driver, snapshot, *, extend=False):
     label_end = driver.journal.cursor
     if hasattr(driver,"close_players"):
         driver.close_players()
-    imported_games = m.get("imported_games", {}).get("games", [])
-    if imported_games:
-        import table32_import
-        table32_import.validate_splits([*imported_games, *_events(root, gen_start, gen_end)])
+    if scale := m.get("scale"):
+        from table32_verify import shard_games, shard_specs
+
+        imported_specs = [spec for shard in scale["shards"] for spec in shard_specs(shard)]
+
+        def imported():
+            for shard in scale["shards"]:
+                yield from shard_games(shard, m)
+    else:
+        imported_games = m.get("imported_games", {}).get("games", [])
+        imported_specs = [game["spec"] for game in imported_games]
+        if imported_games:
+            import table32_import
+            table32_import.validate_splits([*imported_games, *_events(root, gen_start, gen_end)])
+
+        def imported():
+            return iter(imported_games)
     policy = config.get("data_0058")
+    def scale_extraction_options(folder):
+        if scale is None:
+            return {}
+        options = {"scale_minima": scale["minima"], "prior_coverage": scale["prior_coverage"],
+                   "excluded_keys": snapshot["excluded_keys"]}
+        if driver.execute and folder == root / "extracted":
+            def on_phase(unit, count, total):
+                driver.journal.progress("extraction", unit, count, total, "saved")
+            options["on_phase"] = on_phase
+        return options
+
     def data_build(folder):
         import itertools
-        return extraction.build(itertools.chain(imported_games, _events(root, gen_start, gen_end)),
+        return extraction.build(itertools.chain(imported(), _events(root, gen_start, gen_end)),
             itertools.chain(labels, _events(root, label_start, label_end)),
-            [game["spec"] for game in imported_games] + generation_plan, folder,
+            imported_specs + generation_plan, folder,
             early_limit=config["early_positions"], limits=config, target_phases=target_phases,
             expected_prefixes=sorted({spec["prefix_length"] for spec in generation_plan}),
-            trusted_import_count=len(imported_games),
+            trusted_import_count=len(imported_specs),
             train_collision_priority=config.get("training_only", False) and policy is None,
             opening_coverage=coverage_plan is not None,
             fixed_rows=table32_data.fixed_rows(m) if policy is not None else (),
             coverage_minima=policy["minimum_rows"] if policy is not None else None,
-            reserved_keys=snapshot.get("reserved_keys", ()))
+            reserved_keys=snapshot.get("reserved_keys", ()),
+            **scale_extraction_options(folder))
     folder = root / "extracted"
     def validate_extraction(saved):
         with tempfile.TemporaryDirectory(prefix="table32-replay-") as temporary:
             st.require(data_build(temporary) == saved, "split extraction differs from legal replay")
         for name, sha in saved["outputs"].items():
             st.require(training.sha256_file(folder / name) == sha, f"extracted rows changed: {name}")
-    extracted = driver.unit("extraction", "rows", lambda: data_build(folder), validate_extraction)
+    extracted = driver.unit("extraction", "rows", lambda: data_build(folder), validate_extraction,
+                            len(target_phases) * len(table32_data.SPLITS) if scale is not None else 1,
+                            len(target_phases) * len(table32_data.SPLITS) if scale is not None else 1)
     if extracted["status"] != "ready":
         return final_report(m, driver, extracted["status"], {"coverage": extracted,
             **({"opening_coverage": coverage_plan["coverage"]} if coverage_plan is not None else {})})
@@ -693,6 +740,8 @@ def cycle(driver, snapshot, *, extend=False):
     if driver.execute:
         st.atomic(root / "candidate-artifact.json", artifact, once=True)
     else:
+        if scale is not None and not (root / "candidate-artifact.json").exists():
+            raise MissingUnit("export", "candidate-file")
         st.require(st.read(root / "candidate-artifact.json") == artifact,"candidate artifact changed")
     candidate_pin=st.pin(root/"candidate-artifact.json")
     if config.get("training_only", False):
@@ -708,7 +757,7 @@ def cycle(driver, snapshot, *, extend=False):
                 forbidden.add(attempt["canonical_key"])
                 forbidden.update(inputs.position_key(t["board"], t["side"]) for t in opening["turns"])
         import itertools
-        for game in itertools.chain(_events(root, gen_start, gen_end), imported_games):
+        for game in itertools.chain(_events(root, gen_start, gen_end), imported()):
             forbidden.update(inputs.position_key(t["board"], t["side"]) for t in game["opening"]["turns"] + game["decisions"])
             forbidden.update(inputs.position_key(game["terminal_board"], side) for side in ("B", "W"))
         exposure_path = root / "training-exposure-keys.jsonl"
@@ -716,6 +765,8 @@ def cycle(driver, snapshot, *, extend=False):
         if driver.execute:
             st.atomic_bytes(exposure_path, exposure_bytes, once=True)
         else:
+            if scale is not None and not exposure_path.exists():
+                raise MissingUnit("export", exposure_path.name)
             st.require(exposure_path.read_bytes() == exposure_bytes, "training exposure keys do not reconstruct")
         exposure = {"path": exposure_path.name, "sha256": training.sha256_file(exposure_path), "count": len(forbidden)}
         driver.computed("export", "training-exposure", exposure)
@@ -890,6 +941,36 @@ def production_providers(driver):
     return choose, solve
 
 
+def execute(root, manifest, snapshot, *, attempt, progress_every, extend=False,
+            resume_from=None, progress=None):
+    """Execute in the active supervisor and publish the existing verification receipt."""
+    driver = Driver(root,manifest,execute=True,every=progress_every, attempt=attempt,
+                    resume_from=resume_from, progress=progress)
+    try:
+        report = cycle(driver,snapshot,extend=extend)
+        driver.finish()
+        if report["outcome"]!="export-paused":
+            target = "screening-report.json" if report["outcome"]=="awaiting-explicit-continue" else "report.json"
+            st.atomic(root/target,report,once=True)
+            if hasattr(driver,"close_players"):
+                driver.close_players()
+            driver.journal.progress("offline-verification","report",0,1,"running")
+            if progress is None:
+                st.atomic(attempt/"progress.json",{"phase":"offline-verification","unit":"report"})
+            from table32_verify import verify
+            verified=verify(root, progress=(lambda *_: None) if progress else None)
+            st.require(verified==report,"execution report differs from independent replay")
+            name="screening-verification.receipt.json" if target=="screening-report.json" else "offline-verification.receipt.json"
+            st.atomic(root/name,st.seal({"report_digest":st.digest(report),
+                "manifest_digest":st.digest(manifest),"prefix_digest":driver.journal.previous}),once=True)
+            driver.journal.progress("offline-verification","report",1,1,"verified")
+        st.atomic(root/"status.json",report)
+        return report
+    finally:
+        if hasattr(driver,"close_players"):
+            driver.close_players()
+
+
 def run(args):
     import table32_process
     root = args.run_root.resolve()
@@ -924,29 +1005,8 @@ def run(args):
         with (attempt/"input-verification.stderr").open("w") as log:
             with contextlib.redirect_stdout(log),contextlib.redirect_stderr(log):
                 load(root)
-        driver = Driver(root,manifest,execute=True,every=args.progress_every,attempt=attempt,
-                        resume_from=args.resume_from)
-        try:
-            report = cycle(driver,snapshot,extend=args.extend_to_200)
-            driver.finish()
-            if report["outcome"]!="export-paused":
-                target = "screening-report.json" if report["outcome"]=="awaiting-explicit-continue" else "report.json"
-                st.atomic(root/target,report,once=True)
-                if hasattr(driver,"close_players"):
-                    driver.close_players()
-                driver.journal.progress("offline-verification","report",0,1,"running")
-                st.atomic(attempt/"progress.json",{"phase":"offline-verification","unit":"report"})
-                from table32_verify import verify
-                verified=verify(root)
-                st.require(verified==report,"execution report differs from independent replay")
-                name="screening-verification.receipt.json" if target=="screening-report.json" else "offline-verification.receipt.json"
-                st.atomic(root/name,st.seal({"report_digest":st.digest(report),
-                    "manifest_digest":st.digest(manifest),"prefix_digest":driver.journal.previous}),once=True)
-                driver.journal.progress("offline-verification","report",1,1,"verified")
-            st.atomic(root/"status.json",report)
-        finally:
-            if hasattr(driver,"close_players"):
-                driver.close_players()
+        execute(root, manifest, snapshot, attempt=attempt, progress_every=args.progress_every,
+                extend=args.extend_to_200, resume_from=args.resume_from)
     table32_process.supervise(root,manifest,worker,progress_every=args.progress_every,
                                resume_from=args.resume_from,extend=args.extend_to_200,
                                attempt_wall_seconds=getattr(args, "attempt_wall_seconds", None))

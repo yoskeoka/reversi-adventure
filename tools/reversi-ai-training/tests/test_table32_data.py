@@ -125,6 +125,61 @@ class DataPolicyTests(unittest.TestCase):
         self.assertEqual(result["phase_rows"]["train"]["10"], 1)
         self.assertEqual([entry["split"] for entry in result["coverage_shortages"]], ["validation", "test"])
 
+    def test_scale_coverage_reports_only_retained_unique_rows_and_growth(self):
+        train = inputs.shard_plan({"prefix_lengths": [10], "split": "train",
+                                   "seed_start": 1, "seed_end": 5})
+        validation = inputs.shard_plan({"prefix_lengths": [10], "split": "validation",
+                                        "seed_start": 5, "seed_end": 6})
+        extra = inputs.shard_plan({"prefix_lengths": [10], "split": "train",
+                                   "seed_start": 6, "seed_end": 7})
+        first, reserved, exposed, retained, added = map(inputs.generation_opening, train + extra)
+        d4 = {**first, "board": training.board_key(first["board"], 1)}
+        specs = [*train, *validation, *extra]
+        rows = [first, reserved, exposed, retained, d4, added]
+        games = [{"spec": spec, "decisions": [opening], "final_score_black": 4}
+                 for spec, opening in zip(specs, rows)]
+        minima = {"10": {"train": {"rows": 2, "games": 2}}}
+        with tempfile.TemporaryDirectory() as temporary:
+            previous = None
+            for count, expected in ((5, "input-coverage-unavailable"), (6, "ready")):
+                progress = []
+                result = extract.build(games[:count], [], specs[:count], Path(temporary) / str(count),
+                    early_limit=0, target_phases=[10], trusted_import_count=count, scale_minima=minima,
+                    prior_coverage=previous, reserved_keys=[inputs.position_key(reserved["board"], reserved["side"])],
+                    excluded_keys=[inputs.position_key(exposed["board"], exposed["side"])],
+                    on_phase=lambda *args: progress.append(args))
+                self.assertEqual(result["status"], expected)
+                previous = result["scale_coverage"]
+                summary = previous["10"]["train"]
+                self.assertEqual(summary["unique_rows"], count - 4)
+                self.assertEqual(summary["net_unique_rows"], 1)
+                self.assertEqual([summary[k] for k in ("reserved_rows", "exposure_rows", "duplicate_rows")],
+                                 [1, 1, 1])
+                self.assertEqual(summary["prefixes"]["10"]["reached_games"], count - 1)
+                self.assertEqual(sum(int(k) * v for k, v in summary["address_occurrence_histogram"].items()),
+                                 model.FEATURE_COUNT * summary["unique_rows"])
+                self.assertEqual(progress, [("10-train", 1, 3), ("10-validation", 2, 3), ("10-test", 3, 3)])
+
+    def test_scale_freezes_available_label_batches_while_scoring_continues(self):
+        labels = label_fixture.LabelTests()
+        labels.setUp()
+        self.addCleanup(labels.doCleanups)
+        labels.prepare()
+        labels.cli("run", "--phase-end", "0")
+        first = data.prepare_fixed(labels.root / "scale", labels.corpus_root, labels.label_root, [0, 1], [])
+        self.assertEqual(first["coverage"]["0"]["selected"], 1)
+        self.assertEqual(first["coverage"]["1"]["status"], "missing-verified-labels")
+        labels.cli("run", "--resume", "--phase-start", "1", "--phase-end", "1")
+        with mock.patch("subprocess.Popen", side_effect=AssertionError("offline verification started an engine")):
+            data.verify_fixed(first)
+            expanded = data.prepare_fixed(labels.root / "scale", labels.corpus_root, labels.label_root,
+                                          [0, 1], [], prior_fixed=first)
+            self.assertEqual([row["target"] for row in data.fixed_rows({"fixed_openings": first})], [3])
+            self.assertEqual([row["target"] for row in data.fixed_rows({"fixed_openings": expanded})], [3, -5])
+            self.assertEqual(expanded["coverage"]["1"]["status"], "ready")
+            self.assertEqual(first["identity"]["batches"]["p00-000000.json.gz"],
+                             expanded["identity"]["batches"]["p00-000000.json.gz"])
+
     def test_reserved_prefix_turn_retries_with_same_seed(self):
         spec = inputs.generation_plan(prefix_lengths=(10,))[0]
         first = inputs.generation_opening(spec)

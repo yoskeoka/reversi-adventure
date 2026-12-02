@@ -1098,3 +1098,104 @@ labelはversion/level別の不変rootで圧縮shard、manifest、進捗、失敗
 一部を再生成する場合は旧shardを上書きせず、新規rootに生成する。
 `--data-0058` の実行は、凍結してあるファイルdigestが一致すれば現在のHEADと記録時の
 producer/build commitの一致を要求しない。保存済み0054/0056は元runの契約を使う。
+
+## 0060 段階的な局面拡張
+
+最初は phase 10 に絞って、教師付きゲームの所要時間、supervisor が保存する
+`attempts/*/resources.json` の RSS、各 split の unique 局面純増を測る。
+次の例は train の累積下限を phase あたり 64 → 256 → 1,024、validation と
+test を各32とする。これは計測用の設定例。1局面につき別の採用局を求めるため
+局数下限にも同じ値を設定する。予算を変更するときは新しい root で準備する。
+
+```bash
+# PR が main に入った後、最新 main のクリーンな checkout で実行する。
+cargo build --release -p reversi-ai --bin reversi-ai-cli
+scale_root="$(mktemp -d /tmp/table32-scale.XXXXXXXX)/run"
+scale_config="${scale_root%/run}/settings.json"
+python3 - "$scale_config" "$(realpath target/release/reversi-ai-cli)" "$(git rev-parse HEAD)" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path, executable, commit = sys.argv[1:]
+rounds = []
+seed = 600000
+for train_rows in (64, 256, 1024):
+    minimum = {"train": train_rows, "validation": 32, "test": 32}
+    shards = []
+    for split, batches in (("train", 2 * train_rows // 32), ("validation", 4), ("test", 4)):
+        for _ in range(batches):
+            shards.append({"split": split, "prefix_lengths": [10],
+                           "seed_start": seed, "seed_end": seed + 32})
+            seed += 32
+    rounds.append({"minimum_rows": minimum, "minimum_games": minimum, "shards": shards})
+Path(path).write_text(json.dumps({
+    "candidate_executable": executable, "candidate_source_commit": commit,
+    "phase_start": 10, "phase_end": 10, "rounds": rounds, "no_growth_shards": 3,
+    "budgets": {"games": 512, "wall_seconds": 3600,
+                "producer_rss_kib": 262144, "child_rss_kib": 1572864},
+}, indent=2) + "\n")
+PY
+python3 tools/reversi-ai-training/table32_scale.py prepare --run-root "$scale_root" --config "$scale_config"
+python3 tools/reversi-ai-training/table32_scale.py run --run-root "$scale_root"
+python3 tools/reversi-ai-training/table32_scale.py verify --run-root "$scale_root"
+```
+
+ゲーム・時間・メモリ予算で停止した場合は、検証済みの prefix と停止理由を確認する。
+同じ予算で中断から再開するには同じ root で `resume --run-root "$scale_root"` を使う。
+追加予算、phase 範囲、split 下限を変更する場合は新しい設定と root を作る。
+`reuse_shards` に、再利用する完了済み `round-NNN/shard-NNN` の絶対パスを指定する。
+その時点までに公開した比較の `match-exposure-keys-20.jsonl` または
+`match-exposure-keys-200.jsonl` を `exclude_exposure_keys` に入れる。
+0018 の予約がある場合は `reserved_opening_keys` に予約 JSONL の絶対パスを指定する。
+同じ実験 root の各段階では、これらの引き継ぎは自動で行われる。
+
+教師は prefix 以後の局面から抽出する。phase 10 の不足には prefix 10 の shard が必要。
+範囲を広げる場合は例えば prefix 10、24、40 と独立 seed 範囲を指定し、各 phase へ
+到達するようにする。shard 内のゲーム数は prefix 数 × 半開 seed 範囲幅。
+各 split に到達する独立した生成枠を用意する。
+
+序盤も学習するときは `phase_start` を 0–9 に設定し、`fixed_opening_corpus` と
+`fixed_opening_labels` に絶対パスを指定する。各 round の `fixed_limit_per_phase` は
+累積の件数上限。準備済み root は追加採点済みバッチを取り込まないため、追加分を
+使うときは新しい root を用意する。選択済みのラベルだけが学習に入る。全件を train に
+使う phase では独立 validation/test を欠測とする。0058 の採点を続けながら
+10–59 の段階を進める場合は、上記の例のように固定ラベル入力を省略する。
+
+### 0060 の候補を個別に診断する
+
+学習を完了した段階の `trial-NNN` を `--source-root` に指定する。StrategicEvaluator と
+一様ランダムの結果は各条件の新しい root に保存する。独立開局の選定には、その候補の
+学習露出に加え、以前の比較の `report.json` にある `exposure_keys.path` を
+`--exclude-exposure-keys` で渡す。予約済みの 0018 開局は `--reserved-opening-keys` で指定する。
+
+```bash
+compare=tools/reversi-ai-training/table32_combine.py
+trial=/absolute/path/to/verified/trial-NNN
+prior_exposure=/absolute/path/to/previous/exposure-keys-200.jsonl
+
+for opponent in strategic random; do
+  output="$runs/0060-diagnostic-$opponent"
+  rtk python3 "$compare" prepare --run-root "$output" --source-root "$trial" \
+    --candidate-executable "$cli" --candidate-source-commit "$build_commit" \
+    --opponent "$opponent" --exclude-exposure-keys "$prior_exposure"
+  rtk python3 "$compare" run --run-root "$output" --attempt-wall-seconds 43200 --progress-every 10
+  rtk python3 "$compare" verify --run-root "$output"
+done
+```
+
+序盤の学習表を調べるには、0058 ラベルで学習した phase 1–9 を含む `trial-NNN` と
+`--early-opening --opponent s0` を使う。候補 CLI は `--trace-table32-phases` 対応版を用意する。
+比較は対象 phase の1手前の新しい開局から、深さ1で先後を交換する。
+`observed_early_table_phases` に、探索中に実際に参照した序盤の学習表を記録する。
+学習に使った局面や予約が多くて独立開局を必要数選べない場合は開局不足で停止する。
+
+```bash
+early_trial=/absolute/path/to/verified/early/trial-NNN
+output="$runs/0060-diagnostic-opening"
+rtk python3 "$compare" prepare --run-root "$output" --source-root "$early_trial" \
+  --candidate-executable "$cli" --candidate-source-commit "$build_commit" \
+  --early-opening --opponent s0 --match-pairs 10 --exclude-exposure-keys "$prior_exposure"
+rtk python3 "$compare" run --run-root "$output" --attempt-wall-seconds 43200 --progress-every 10
+rtk python3 "$compare" verify --run-root "$output"
+```

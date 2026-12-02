@@ -7,6 +7,59 @@ import math
 import table32_store as st
 
 
+def generation_shard(root, manifest=None, *, expected_specs=None, progress=None):
+    """Verify a complete shard and bind its journal to the exact inputs."""
+    from table32 import Driver, generate_games, load
+
+    root = Path(root).resolve(strict=True)
+    loaded, _ = load(root)
+    st.require(manifest is None or loaded == manifest, "generation shard manifest changed")
+    specs = loaded["generation_plan"]
+    st.require(bool(specs) and (expected_specs is None or specs == expected_specs)
+               and len({spec["shard_id"] for spec in specs}) == 1,
+               "generation shard plan differs")
+    verify_attempts(root, loaded)
+    driver = Driver(root, loaded, execute=False, every=max(1, len(specs)), progress=progress)
+    start, end = generate_games(driver, specs)
+    driver.finish()
+    st.require(start == 0 and end == len(specs), "generation shard receipts differ")
+    return {"root": str(root), "manifest_digest": st.digest(loaded),
+            "generation_prefix_digest": driver.journal.previous, "games": end}
+
+
+def shard_specs(reference):
+    """Read the frozen shard plan without materializing any game receipts."""
+    from table32 import load
+
+    source, _ = load(Path(reference["root"]))
+    specs = source["generation_plan"]
+    st.require(st.digest(source) == reference["manifest_digest"] and len(specs) == reference["games"],
+               "generation shard manifest or game count changed")
+    return specs
+
+
+def check_shard_compatibility(source, manifest):
+    st.require(all(source[key] == manifest[key] for key in ("baseline", "candidate_executable",
+               "candidate_source_commit", "catalog_digest", "score_contract")),
+               "generation shard runtime or model identity differs")
+    old, current = source["settings"], manifest["settings"]
+    st.require(all(old[key] == current[key] for key in ("time_limit_ms", "node_limit",
+               "decision_timeout_seconds", "teacher_exact_solver_empty_squares"))
+               and old["data_0058"]["reserved_keys"] == current["data_0058"]["reserved_keys"],
+               "generation shard teacher policy differs")
+
+
+def shard_games(reference, manifest):
+    """Yield a pinned shard's games only after provenance and semantic replay."""
+    from table32 import _events, load
+
+    root = Path(reference["root"])
+    source, _ = load(root)
+    check_shard_compatibility(source, manifest)
+    st.require(generation_shard(root, source, progress=lambda *_: None) == reference, "generation shard reference changed")
+    yield from _events(root, 0, reference["games"])
+
+
 def verify_attempts(root,manifest):
     charged=0
     for index,path in enumerate(sorted((Path(root)/"attempts").glob("[0-9]*"))):
@@ -50,7 +103,7 @@ def verify_attempts(root,manifest):
     return charged
 
 
-def verify(root, *, manifest=None, snapshot=None):
+def verify(root, *, manifest=None, snapshot=None, progress=None, allow_unpublished=False):
     from table32 import Driver, MissingUnit, cycle, load
     root = Path(root)
     if manifest is None:
@@ -62,7 +115,7 @@ def verify(root, *, manifest=None, snapshot=None):
     for entry in scan.entries():
         if entry["phase"] == "explicit-match200":
             extension = True
-    driver = Driver(root,manifest,execute=False)
+    driver = Driver(root,manifest,execute=False,progress=progress)
     try:
         report = cycle(driver,snapshot,extend=extension)
         driver.finish()
@@ -74,6 +127,10 @@ def verify(root, *, manifest=None, snapshot=None):
                 "missing_unit":missing.unit,"resume_phase":missing.phase,
                 "adopted_model_replaced":False,"acceptance_0018":False}
     target = "screening-report.json" if report["outcome"]=="awaiting-explicit-continue" else "report.json"
+    if allow_unpublished and not (root / target).is_file():
+        return {"status": "incomplete", "outcome": "saved-prefix-verified",
+                "completed_units": driver.journal.cursor, "prefix_digest": driver.journal.previous,
+                "resume_phase": "offline-verification", "missing_unit": target}
     st.require((root/target).is_file() and st.read(root/target)==report,
                "published table32 report differs from offline reconstruction")
     receipt=root/("screening-verification.receipt.json" if target=="screening-report.json"

@@ -299,14 +299,23 @@ impl PartialTable32Evaluator {
             context,
         })
     }
+
+    /// The table consulted for this board, or None when the fallback handles it.
+    pub fn selected_phase(&self, board: &Board) -> Option<usize> {
+        let current = phase(board);
+        self.partial.tables[current..]
+            .iter()
+            .position(Option::is_some)
+            .map(|offset| current + offset)
+    }
 }
 
 impl BoardEvaluator for PartialTable32Evaluator {
     fn evaluate(&self, board: &Board, color: Color) -> EvalResult {
-        let selected = self.partial.tables[phase(board)..]
-            .iter()
-            .find_map(Option::as_ref);
-        match selected {
+        match self
+            .selected_phase(board)
+            .and_then(|selected| self.partial.tables[selected].as_ref())
+        {
             Some(table) => {
                 let raw = extract_features(board, color)
                     .iter()

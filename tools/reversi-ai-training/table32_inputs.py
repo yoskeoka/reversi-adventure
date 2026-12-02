@@ -68,6 +68,34 @@ def generation_plan(seed: int = SEED, train_per_prefix: int = 12,
             for ordinal in range(count)]
 
 
+def shard_size(shard: dict) -> int:
+    """Validate the shard and count its games without expanding the range."""
+    require(isinstance(shard, dict)
+            and set(shard) == {"prefix_lengths", "split", "seed_start", "seed_end"},
+            "invalid generation shard fields")
+    prefixes, split = shard["prefix_lengths"], shard["split"]
+    start, end = shard["seed_start"], shard["seed_end"]
+    require(isinstance(prefixes, list) and bool(prefixes)
+            and all(type(length) is int and 10 <= length <= 58 for length in prefixes)
+            and prefixes == sorted(set(prefixes)), "shard prefixes must be sorted unique lengths 10..58")
+    require(isinstance(split, str) and split in SPLIT_COUNTS, "invalid shard split")
+    require(type(start) is int and type(end) is int and 0 <= start < end <= 2**64,
+            "invalid shard seed range")
+    return len(prefixes) * (end - start)
+
+
+def shard_plan(shard: dict) -> list[dict]:
+    """Freeze independent games for one split and a half-open seed range."""
+    shard_size(shard)
+    prefixes, split = shard["prefix_lengths"], shard["split"]
+    start, end = shard["seed_start"], shard["seed_end"]
+    identity = training.digest({"version": "table32-scale-shard-v1", **shard})
+    return [{"game_id": f"{identity}-{length:02}-{seed:016x}", "shard_id": identity,
+             "split": split, "prefix_length": length, "ordinal": seed - start, "seed": seed,
+             "stream_seed": seed_stream(seed, "scale-generation", length)}
+            for length in prefixes for seed in range(start, end)]
+
+
 def advance(board: str, side: str, move: str) -> tuple[str, str]:
     legal = sorted(rf.legal_moves(board, side))
     if move == "pass":
