@@ -11,6 +11,12 @@ import time
 from pathlib import Path
 
 import table32_store as st
+from progress_time import format_elapsed
+
+
+def progress_line(phase, unit, completed, total, elapsed, status):
+    return (f"table32 phase={phase} unit={unit} completed={completed} total={total} "
+            f"elapsed_seconds={elapsed:.3f} status={status} elapsed={format_elapsed(elapsed)}")
 
 
 def process_resources(group, worker):
@@ -204,8 +210,7 @@ def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, ext
                                                        "elapsed_seconds": elapsed})
                 if elapsed >= next_heartbeat:
                     context = st.read(attempt / "progress.json")
-                    print(f"table32 phase={context['phase']} unit={context['unit']} completed=0 "
-                          f"total=1 elapsed_seconds={elapsed:.3f} status=running",
+                    print(progress_line(context["phase"], context["unit"], 0, 1, elapsed, "running"),
                           file=sys.stderr, flush=True)
                     next_heartbeat = elapsed + 60.0
                 if remaining is not None:
@@ -243,9 +248,9 @@ def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, ext
             "rss_incomplete_samples": incomplete_samples}), once=True)
         context=st.read(attempt/"progress.json")
         succeeded=status==0 and failure is None
-        print(f"table32 phase={context['phase']} unit={context['unit']} completed={int(succeeded)} "
-              f"total=1 elapsed_seconds={elapsed:.3f} status={'complete' if succeeded else 'failed'}",
-              file=sys.stderr,flush=True)
+        print(progress_line(context["phase"], context["unit"], int(succeeded), 1, elapsed,
+                            "complete" if succeeded else "failed"),
+              file=sys.stderr, flush=True)
         st.require(status == 0 and failure is None,
                    failure or f"table32 attempt failed; inspect {attempt / 'failure.json'}")
     finally:

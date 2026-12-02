@@ -33,7 +33,7 @@ This project follows the AI-Centered Development workflow.
    - **Spec First**: Update `docs/specs/` to reflect changes BEFORE modifying code.
    - **Focus**: If you find unrelated issues, log them in `docs/issues/<sequence>-<name>.md` and ignore them for the current task (unless they are blockers).
    - **Completion**: When a task is done, delete the plan file from `todo/` after verification and PR preparation. Retrieve completed plans from the implementation PR or Git history.
-    - **Long-running batches**: A plan for a long-running batch command must define its completed work unit, known total, live progress fields, meaningful stage boundaries, and a rate-control option when per-unit output can overwhelm a caller. Its black-box spec fixes the exact diagnostic format and default rate.
+    - **Long-running batches**: A plan for a long-running batch command must define its completed work unit, known total, live progress fields, meaningful stage boundaries, and a rate-control option when per-unit output can overwhelm a caller. Its black-box spec fixes the exact diagnostic format and default rate. Human-readable progress lines append `elapsed=<duration>` using the same monotonic measurement as any retained `elapsed_seconds` field. Drop fractional seconds; use `0s`, `59s`, `1m00s`, `1h00m00s`, or `1d00h00m00s`, with an unpadded leading unit and two-digit remaining units.
 
 ## Reversi AI training input identity
 

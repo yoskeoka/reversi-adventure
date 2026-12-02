@@ -54,7 +54,9 @@ class Table32CliTests(unittest.TestCase):
                  mock.patch.object(table32, "clean_commit", return_value="a" * 40), \
                  mock.patch.object(table32_process, "supervise"), contextlib.redirect_stderr(output):
                 table32.run(args)
-            self.assertIn("unit=planned-opening-attempt-limit completed=0 total=200", output.getvalue())
+            self.assertIn("table32 phase=input-verification unit=planned-opening-attempt-limit "
+                          "completed=0 total=200 elapsed_seconds=0.000 status=planned elapsed=0s",
+                          output.getvalue())
             self.assertNotIn("unit=planned-games ", output.getvalue())
 
     def test_historical_match_exposure_includes_decisions_and_terminal_both_sides(self):

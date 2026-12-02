@@ -66,7 +66,7 @@ Addresses: N/A. 0018 の受け入れや現行モデルの採用は別の作業�
 5. **実行と再開**では、段階・生成/教師/抽出/学習/対局/検証の境界と、各段階の既知総数を
    記録する。完了単位は順にゲーム、教師付きゲーム、phase/split、学習 checkpoint、対局、
    検証対象の receipt。生成・教師が同一ゲームで一体化している既存経路は同じ完了単位にできる。
-   spec に進捗形式 `table32-scale round=N stage=STAGE unit=ID completed=N total=N elapsed_seconds=S status=STATUS`
+   spec に進捗形式 `table32-scale round=N stage=STAGE unit=ID completed=N total=N elapsed_seconds=S status=STATUS elapsed=DURATION`
    と既定の表示間隔10単位、`--progress-every`、開始・終了・停止時の表示を固定する。
    中断後は完了単位と入力の digest を照合し、未完了分だけ処理する。検証は外部プロセスを起動しない。
 

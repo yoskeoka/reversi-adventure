@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import training
+from progress_time import format_elapsed
 
 VERSION = "reversi-ai-table32-pilot-v1"
 PHASES = ("input-verification", "teacher-preflight", "generation", "early-labels",
@@ -141,8 +142,9 @@ class Journal:
         import sys
         self.phase, self.unit = phase, unit
         if completed % self.every == 0 or status != "saved" or completed == total:
+            elapsed = time.monotonic() - self.started
             print(f"table32 phase={phase} unit={unit} completed={completed} total={total} "
-                  f"elapsed_seconds={time.monotonic()-self.started:.3f} status={status}",
+                  f"elapsed_seconds={elapsed:.3f} status={status} elapsed={format_elapsed(elapsed)}",
                   file=sys.stderr, flush=True)
 
 
