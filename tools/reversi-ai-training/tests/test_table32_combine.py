@@ -11,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import table32
 import table32_combine as combine
+import table32_inputs as inputs
 import table32_model as model
 import table32_store as st
 import training
@@ -201,6 +202,120 @@ class CombineTests(unittest.TestCase):
                     st.atomic(root / "screening-report.json", {**screen, "points": 0})
                     with self.assertRaisesRegex(training.TrainingError, "screening report differs"):
                         combine.verify(root)
+
+    def test_0058_gate_reuses_the_screen_and_applies_both_thresholds(self):
+        with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stderr(io.StringIO()):
+            base = Path(temp)
+            provider = Providers()
+            first = table32.opening_plan(9, set(), prefix_min=8, prefix_max=8, pairs=1)[0]
+            opening = table32.opening_plan(9, {first["canonical_key"]},
+                                           prefix_min=8, prefix_max=8, pairs=1)[0]
+            self.assertNotEqual(opening["canonical_key"], first["canonical_key"])
+            forbidden = {first["canonical_key"]}
+            for screen_points in (9, 10):
+                with self.subTest(screen_points=screen_points):
+                    root = base / str(screen_points)
+                    attempt = root / "attempt"
+                    attempt.mkdir(parents=True)
+                    manifest = {"version": combine.VERSION, "producer_commit": "a" * 40, "seed": 9,
+                                "coverage": "partial", "phases": [12], "input_kind": "fixture",
+                                "settings": {"target_phases": [12], "time_limit_ms": None,
+                                             "node_limit": None, "decision_timeout_seconds": None},
+                                "limits": st.LIMITS, "exposure_digest": st.digest(sorted(forbidden)),
+                                "source_runs": [], "comparison": {"opponent": "s0", "pairs": 10,
+                                    "depth": 4, "exact_empty": 0, "reserved_keys": [], "match_gate": True}}
+                    artifact = combine.candidate(manifest, {12: {}})
+                    st.atomic(root / "candidate-artifact.json", artifact)
+                    executed, progress = [], []
+                    interrupt = True
+
+                    def game(index, selected, choose, config):
+                        nonlocal interrupt
+                        self.assertEqual(selected, opening)
+                        self.assertEqual(config["opening_depth"], 4)
+                        if choose.__name__ == "comparison_decision":
+                            if index == 29 and interrupt:
+                                interrupt = False
+                                raise RuntimeError("match interruption")
+                            executed.append(index)
+                        points = int(index < screen_points or 20 <= index < 110)
+                        return {"index": index, "decisions": [], "terminal_board": selected["board"],
+                                "score_candidate": 1 if points else -1, "points": points}
+
+                    with mock.patch.object(combine, "load", return_value=(manifest, artifact, forbidden)), \
+                         mock.patch.object(table32, "match_game", side_effect=game), \
+                         mock.patch.object(table32, "opening_plan", return_value=[opening] * 100) as plan, \
+                         mock.patch.object(table32, "production_providers", return_value=(provider.choose, provider.solve)), \
+                         mock.patch("subprocess.Popen", side_effect=AssertionError("offline subprocess")):
+                        screen = combine.execute(root, attempt=attempt, progress_every=10,
+                                                 progress=lambda *event: progress.append(event))
+                        self.assertEqual((screen["points"], screen["games"]), (screen_points, 20))
+                        self.assertIn(("match", "game-019", 20, 20, "saved"), progress)
+                        self.assertIn(first["canonical_key"], plan.call_args.args[1])
+                        self.assertEqual(plan.call_args.kwargs["pairs"], 100)
+                        if screen_points < 10:
+                            self.assertEqual(screen["outcome"], "not-improved-at-pilot-scale")
+                            with self.assertRaisesRegex(training.TrainingError, "verified 20-game screen"):
+                                combine.execute(root, attempt=attempt, progress_every=10, extend=True)
+                            continue
+                        self.assertEqual(screen["outcome"], "awaiting-explicit-continue")
+                        with self.assertRaisesRegex(RuntimeError, "match interruption"):
+                            combine.execute(root, attempt=attempt, progress_every=10, extend=True)
+                        self.assertEqual(combine.verify(root)["missing_unit"], "game-029")
+                        report = combine.execute(root, attempt=attempt, progress_every=10, extend=True)
+                        self.assertEqual(executed, list(range(200)))
+                        self.assertEqual((report["points"], report["games"]), (100, 200))
+                        self.assertEqual(report["outcome"], "not-improved-at-pilot-scale")
+                        self.assertEqual(report["candidate_digest"], screen["candidate_digest"])
+                        exposed = (root / report["exposure_keys"]["path"]).read_bytes()
+                        self.assertIn(st.blob(opening["canonical_key"]), exposed)
+                        self.assertIn(st.blob(first["canonical_key"]), exposed)
+                        match_exposed = (root / report["match_exposure_keys"]["path"]).read_bytes()
+                        self.assertIn(st.blob(opening["canonical_key"]), match_exposed)
+                        self.assertNotIn(st.blob(first["canonical_key"]), match_exposed)
+                        self.assertEqual(combine.verify(root), report)
+                        (root / "report.json").unlink()
+                        with self.assertRaisesRegex(training.TrainingError, "published comparison report is missing"):
+                            combine.verify(root)
+                        (root / "offline-verification.receipt.json").unlink()
+                        self.assertEqual(combine.verify(root)["missing_unit"], "report.json")
+                        (root / report["exposure_keys"]["path"]).unlink()
+                        self.assertEqual(combine.verify(root)["missing_unit"], "exposure-keys-200.jsonl")
+                        self.assertEqual(combine.execute(root, attempt=attempt, progress_every=10, extend=True), report)
+                        self.assertEqual(executed, list(range(200)))
+
+    def test_opening_diagnostic_requires_runtime_table_phase_evidence(self):
+        with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stderr(io.StringIO()):
+            root = Path(temp)
+            manifest = {"version": combine.VERSION, "producer_commit": "a" * 40, "seed": 9,
+                        "coverage": "partial", "phases": [9], "input_kind": "fixture",
+                        "settings": {"target_phases": [9], "time_limit_ms": None,
+                                     "node_limit": None, "decision_timeout_seconds": None},
+                        "limits": st.LIMITS, "exposure_digest": st.digest([]), "source_runs": [],
+                        "comparison": {"opponent": "s0", "pairs": 1, "depth": 1,
+                                       "exact_empty": 0, "reserved_keys": [], "early_phase": 9}}
+            artifact = combine.candidate(manifest, {9: {}})
+            st.atomic(root / "candidate-artifact.json", artifact)
+            provider = Providers()
+
+            def choose(kind, identifier, board, side, config):
+                result = provider.choose(kind, identifier, board, side, config)
+                if kind == "candidate" and not result.get("forced_pass"):
+                    self.assertTrue(config["trace_table32_phases"])
+                    value = 1 << 9 if inputs.phase(board) == 8 else 0
+                    result["raw"]["stderr"] += f"\ttable32_phase_mask={value:015x}"
+                return result
+
+            driver = table32.Driver(root, manifest, execute=True, providers=(choose, provider.solve))
+            report = combine.evaluate(driver, artifact, set())
+            driver.finish()
+            self.assertEqual(report["observed_early_table_phases"], [9])
+            self.assertEqual(report["match_profile"]["opening_prefix_min"], 8)
+            self.assertEqual(report["outcome"], "comparison-complete")
+            with mock.patch("table32_players.traced_table32_phases", return_value=set()):
+                replay = table32.Driver(root, manifest, execute=False)
+                with self.assertRaisesRegex(training.TrainingError, "did not evaluate its trained early phase"):
+                    combine.evaluate(replay, artifact, set())
 
 
 if __name__ == "__main__":

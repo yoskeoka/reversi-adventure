@@ -112,8 +112,13 @@ def _failure(attempt, provenance, error):
 
 
 def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, extend=False,
-              attempt_wall_seconds=None, attempt_rss_limits=None):
+              attempt_wall_seconds=None, attempt_rss_limits=None, format_progress=None):
     root = Path(root)
+    if format_progress is None:
+        def format_progress(context, elapsed, status):
+            return progress_line(context["phase"], context["unit"],
+                                 context.get("completed", int(status == "complete")),
+                                 context.get("total", 1), elapsed, status)
     st.require(type(progress_every) is int and progress_every > 0,
                "progress-every must be positive")
     st.require(attempt_wall_seconds is None or
@@ -219,9 +224,7 @@ def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, ext
                                                        "elapsed_seconds": elapsed})
                 if elapsed >= next_heartbeat:
                     context = st.read(attempt / "progress.json")
-                    print(progress_line(context["phase"], context["unit"],
-                                        context.get("completed", 0), context.get("total", 1),
-                                        elapsed, "running"),
+                    print(format_progress(context, elapsed, "running"),
                           file=sys.stderr, flush=True)
                     next_heartbeat = elapsed + 60.0
                 if remaining is not None:
@@ -259,9 +262,7 @@ def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, ext
             "rss_incomplete_samples": incomplete_samples}), once=True)
         context=st.read(attempt/"progress.json")
         succeeded=status==0 and failure is None
-        print(progress_line(context["phase"], context["unit"],
-                            context.get("completed", int(succeeded)), context.get("total", 1),
-                            elapsed, "complete" if succeeded else "failed"),
+        print(format_progress(context, elapsed, "complete" if succeeded else "failed"),
               file=sys.stderr, flush=True)
         st.require(status == 0 and failure is None,
                    failure or f"table32 attempt failed; inspect {attempt / 'failure.json'}")

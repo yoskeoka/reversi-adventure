@@ -390,6 +390,137 @@ def dataset_identity(corpus_root, label_root, phases, limit_per_phase=None, *, e
     return {**manifest, "calibration_digest": calibration, "batch_sha256": pins}
 
 
+def scale_selection(corpus_root, label_root, phases, limit_per_phase, exclude_ids, prior=None):
+    """Freeze a cumulative, ranked subset from complete solver batches."""
+    corpus_manifest, digest = _corpus(corpus_root)
+    phases = sorted(set(phases))
+    require(bool(phases) and all(type(p) is int and 0 <= p <= 9 for p in phases),
+            "invalid scale opening phases")
+    require(limit_per_phase is None or type(limit_per_phase) is int and limit_per_phase > 0,
+            "scale opening limit must be positive")
+    prior_batches = {} if prior is None else prior["batches"]
+    if prior is not None:
+        require(prior["corpus_sha256"] == digest, "scale opening corpus changed")
+    excluded = defaultdict(set)
+    for identifier in exclude_ids:
+        excluded[int(identifier[1:3])].add(identifier)
+    coverage = {}
+    for phase in phases:
+        total = sum(shard["count"] for shard in corpus_manifest["shards"] if shard["phase"] == phase)
+        maximum = total - len(excluded[phase])
+        required = maximum if limit_per_phase is None else min(maximum, limit_per_phase)
+        coverage[str(phase)] = {"enumerated": total, "maximum": maximum, "required": required,
+                                "present_label_records": 0, "selected": 0}
+    label_root = Path(label_root)
+    manifest_path = label_root / "manifest.json"
+    manifest = _manifest(label_root, digest) if manifest_path.is_file() else None
+    if manifest is not None:
+        require(manifest["settings"]["measure_per_phase"] == 0, "measurement labels cannot be imported")
+    if prior is not None and prior["label_manifest_digest"] is not None:
+        require(manifest is not None and manifest["digest"] == prior["label_manifest_digest"],
+                "scale opening label manifest changed")
+    candidates = []
+    if manifest is not None:
+        for shard, batch in _batches(corpus_manifest, manifest["settings"]):
+            phase = batch["phase"]
+            path = _batch_path(label_root, batch)
+            if phase in phases and (path.is_file() or path.is_symlink()):
+                coverage[str(phase)]["present_label_records"] += batch["count"]
+                candidates.append((shard, batch, path))
+    calibration = _calibrate(label_root, manifest) if candidates else None
+    if prior is not None and prior["calibration_digest"] is not None:
+        require(calibration == prior["calibration_digest"], "scale opening label calibration changed")
+    # Reserve previous choices first. Rank shards, their batches, and their
+    # records so a small selection does not take a corpus-order prefix.
+    for name, selection in prior_batches.items():
+        phase = name[1:3]
+        if phase in coverage:
+            coverage[phase]["selected"] += len(selection["indices"])
+    require(all(row["selected"] <= row["required"] for row in coverage.values()),
+            "scale opening limit decreased")
+    candidates.sort(key=lambda unit: (
+        st.digest({"domain": "scale-opening-shard-rank-v1", "corpus": digest, "path": unit[0]["path"]}),
+        st.digest({"domain": "scale-opening-batch-rank-v1", "corpus": digest, "name": unit[2].name})))
+    selected = {}
+    last_shard, records = None, []
+    for shard, batch, path in candidates:
+        phase = batch["phase"]
+        summary = coverage[str(phase)]
+        previous = prior_batches.get(path.name)
+        remaining = summary["required"] - summary["selected"]
+        if previous is None and remaining <= 0:
+            continue
+        if shard != last_shard:
+            records = list(corpus.iter_shard(corpus_root, shard))
+            last_shard = shard
+        start = batch["offset"]
+        group = records[start:start + batch["count"]]
+        evidence, pin = _read_batch(path, batch, manifest)
+        _verify_batch(evidence, group, manifest)
+        indices = set() if previous is None else set(previous["indices"])
+        if previous is not None:
+            require(pin == previous["sha256"] and all(0 <= index < len(group)
+                    and group[index]["id"] not in excluded[phase] for index in indices),
+                    "prior scale opening selection changed")
+        eligible = [index for index, row in enumerate(group)
+                    if index not in indices and row["id"] not in excluded[phase]]
+        if 0 < remaining < len(eligible):
+            eligible.sort(key=lambda index: st.digest({"domain": "scale-opening-row-rank-v1",
+                                                       "corpus": digest, "id": group[index]["id"]}))
+        added = eligible[:remaining]
+        indices.update(added)
+        if indices:
+            selected[path.name] = {"sha256": pin, "indices": sorted(indices)}
+            summary["selected"] += len(added)
+    require(all(name in selected for name in prior_batches
+                if int(name[1:3]) in phases), "missing prior scale opening batch")
+    for value in coverage.values():
+        value["status"] = ("corpus-phase-unavailable" if not value["enumerated"] else
+                           "no-eligible-labels" if not value["maximum"] else
+                           "missing-verified-labels" if value["selected"] < value["required"] else "ready")
+    return {"corpus_sha256": digest, "label_manifest_digest": manifest["digest"] if manifest else None,
+            "calibration_digest": calibration, "batches": selected, "coverage": coverage}
+
+
+def scale_rows(corpus_root, label_root, identity):
+    """Replay pinned scale batches only, irrespective of subsequent label progress."""
+    corpus_manifest, digest = _corpus(corpus_root)
+    require(identity["corpus_sha256"] == digest, "scale opening corpus changed")
+    if identity["label_manifest_digest"] is None:
+        require(not identity["batches"] and identity["calibration_digest"] is None,
+                "scale opening identity lacks a label manifest")
+        return
+    manifest = _manifest(label_root, digest)
+    require(manifest["digest"] == identity["label_manifest_digest"], "scale opening label manifest changed")
+    if identity["calibration_digest"] is not None:
+        require(_calibrate(label_root, manifest) == identity["calibration_digest"],
+                "scale opening calibration changed")
+    saved = identity["batches"]
+    seen = set()
+    last_shard, records = None, []
+    for shard, batch in _batches(corpus_manifest, manifest["settings"]):
+        path = _batch_path(label_root, batch)
+        if path.name not in saved:
+            continue
+        if shard != last_shard:
+            records = list(corpus.iter_shard(corpus_root, shard))
+            last_shard = shard
+        start = batch["offset"]
+        group = records[start:start + batch["count"]]
+        evidence, pin = _read_batch(path, batch, manifest)
+        selection = saved[path.name]
+        indices = selection["indices"]
+        require(pin == selection["sha256"] and identity["calibration_digest"] is not None
+                and isinstance(indices, list) and bool(indices)
+                and all(type(index) is int and 0 <= index < len(group) for index in indices)
+                and indices == sorted(set(indices)), "scale opening batch identity changed")
+        seen.add(path.name)
+        labels = _verify_batch(evidence, group, manifest)
+        for index in indices:
+            yield {**group[index], "phase": batch["phase"], "score": labels[index]["score"]}
+    require(seen == set(saved), "invalid scale opening batch selection")
+
+
 def _progress(started, batch, completed, total, status):
     print(progress_line(f'{batch["phase"]:02d}', f'{batch["start"]:06d}', completed, total,
                         time.monotonic() - started, status), file=sys.stderr, flush=True)

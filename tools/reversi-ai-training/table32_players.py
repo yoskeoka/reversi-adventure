@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import queue
 import os
+import re
 import select
 import subprocess
 import threading
@@ -46,6 +47,8 @@ def player_argv(executable,artifact,config,evaluator,fallback_artifact=None):
         st.require(type(time_limit) is int and time_limit > 0
                    and type(node_limit) is int and node_limit > 0, "invalid search limits")
         argv += ["--time-limit-ms", str(time_limit), "--node-limit", str(node_limit)]
+    if config.get("trace_table32_phases"):
+        argv.append("--trace-table32-phases")
     return argv+["--exact-cache-scope","turn"]
 
 
@@ -86,6 +89,8 @@ def validate_raw_decision(identifier, board, side, result, config, *, expected_p
     fields = diagnostic_fields(line)
     st.require(fields.get("position_id") == identifier and fields.get("outcome") in ("move", "pass"),
                "candidate telemetry identity mismatch")
+    if config.get("trace_table32_phases"):
+        traced_table32_phases(line)
     expected = {"move": result["move"], "score": int(fields["score"]),
                 "completed_depth": int(fields["completed_depth"]),
                 "exact": fields["exact"] == "true", "nodes": int(fields["nodes"]),
@@ -95,6 +100,13 @@ def validate_raw_decision(identifier, board, side, result, config, *, expected_p
                "candidate telemetry differs from raw evidence")
     inputs.validate_decision(board, side, result, config)
     return result
+
+
+def traced_table32_phases(line):
+    mask = diagnostic_fields(line).get("table32_phase_mask", "")
+    st.require(re.fullmatch(r"[0-9a-f]{15}", mask) is not None, "missing or invalid table32 phase trace")
+    value = int(mask, 16)
+    return {phase for phase in range(60) if value & (1 << phase)}
 
 
 def diagnostic_fields(line):

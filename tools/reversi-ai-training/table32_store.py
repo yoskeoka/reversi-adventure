@@ -105,11 +105,12 @@ def seal(value):
 
 
 class Journal:
-    def __init__(self, root, manifest, every=1):
+    def __init__(self, root, manifest, every=1, *, progress=None):
         require(type(every) is int and every > 0, "progress-every must be positive")
         self.root, self.manifest, self.every = Path(root), manifest, every
         self.started = time.monotonic()
-        self.previous = digest(manifest)
+        self.report_progress = progress
+        self.manifest_digest = self.previous = digest(manifest)
         self.cursor = 0
         self.phase = "input-verification"
         self.unit = "start"
@@ -121,7 +122,7 @@ class Journal:
             require(path.name == f"{index:07d}.json", "non-contiguous completed unit prefix")
             entry = read(path)
             require(entry == seal(entry) and entry.get("index") == index
-                    and entry.get("manifest_digest") == digest(self.manifest)
+                    and entry.get("manifest_digest") == self.manifest_digest
                     and entry.get("previous") == self.previous,
                     f"unit receipt chain differs: {path}")
             self.previous = entry["digest"]
@@ -130,7 +131,7 @@ class Journal:
 
     def save(self, phase, unit, value, completed, total):
         require(phase in PHASES, "unknown phase")
-        entry = seal({"version": VERSION, "manifest_digest": digest(self.manifest),
+        entry = seal({"version": VERSION, "manifest_digest": self.manifest_digest,
                       "index": self.cursor, "previous": self.previous,
                       "phase": phase, "unit": unit, "value": value})
         atomic(self.root / "units" / f"{self.cursor:07d}.json", entry, once=True)
@@ -141,6 +142,9 @@ class Journal:
     def progress(self, phase, unit, completed, total, status):
         import sys
         self.phase, self.unit = phase, unit
+        if self.report_progress is not None:
+            self.report_progress(phase, unit, completed, total, status)
+            return
         if completed % self.every == 0 or status != "saved" or completed == total:
             elapsed = time.monotonic() - self.started
             print(f"table32 phase={phase} unit={unit} completed={completed} total={total} "

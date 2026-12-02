@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
 from pathlib import Path
 
 import table32_inputs as inputs
@@ -91,12 +92,52 @@ def input_keys(args):
                   "excluded_keys": sorted(reservation.union(*groups))}
 
 
+def prepare_fixed(root, corpus, labels, phases, reserved_keys, limit_per_phase=None, *, prior_fixed=None):
+    import table32_corpus
+    import table32_labels
+
+    phases = sorted(phases)
+    if not phases:
+        return None
+    root = Path(root).resolve()
+    corpus = Path(corpus).resolve(strict=True)
+    labels = Path(labels).resolve()
+    st.require(all(parent != root and parent not in root.parents and root not in parent.parents
+                   for parent in (corpus, labels)), "training root overlaps fixed input")
+    excluded = sorted(set(table32_corpus.find_position_ids(corpus, reserved_keys).values())) if reserved_keys else []
+    if prior_fixed is not None:
+        st.require(prior_fixed["corpus"] == str(corpus) and prior_fixed["labels"] == str(labels)
+                   and prior_fixed["excluded_ids"] == excluded, "scale fixed inputs changed across rounds")
+    identity = table32_labels.scale_selection(corpus, labels, phases, limit_per_phase, excluded,
+                         None if prior_fixed is None else prior_fixed["identity"])
+    return {"corpus": str(corpus), "labels": str(labels), "phases": phases, "excluded_ids": excluded,
+            "selection": "scale-v1", "identity": identity, "coverage": identity["coverage"]}
+
+
+def verify_fixed(fixed):
+    from table32_labels import scale_rows
+
+    st.require(fixed["coverage"] == fixed["identity"]["coverage"], "fixed opening coverage differs")
+    counts = Counter(str(row["phase"]) for row in
+                     scale_rows(fixed["corpus"], fixed["labels"], fixed["identity"]))
+    st.require(set(fixed["coverage"]) == set(map(str, fixed["phases"]))
+               and set(counts) <= set(fixed["coverage"])
+               and all(counts[phase] == value["selected"] for phase, value in fixed["coverage"].items()),
+               "fixed opening selected counts differ")
+
+
 def prepare(root, args, config, baseline, candidate, candidate_commit, producer, seed, sources):
     pins, snapshot = input_keys(args)
     config = {**config, "data_0058": {**config["data_0058"], "reserved_keys": snapshot["reserved_keys"]}}
     fixed = None
     phases = [phase for phase in config["target_phases"] if phase < 10]
-    if phases:
+    scale = getattr(args, "scale", None)
+    if scale is not None and hasattr(args, "scale_fixed"):
+        fixed = args.scale_fixed
+        st.require((fixed["phases"] if fixed else []) == phases, "fixed scale phase selection differs")
+        if fixed is not None:
+            verify_fixed(fixed)
+    elif phases:
         import table32_corpus
         import table32_labels
 
@@ -114,6 +155,10 @@ def prepare(root, args, config, baseline, candidate, candidate_commit, producer,
     prefix = config.get("generation_prefix")
     games = [] if prefix is None else inputs.generation_plan(
         seed, *(config[f"{split}_per_prefix"] for split in SPLITS), prefix_lengths=(prefix,))
+    if hasattr(args, "scale_generation_plan"):
+        games = list(args.scale_generation_plan)
+    elif scale is not None:
+        games = []
     limits = {**st.LIMITS, "wall_seconds": args.max_wall_seconds,
               "producer_rss_kib": args.producer_rss_kib, "child_rss_kib": args.child_rss_kib,
               "training_steps_per_phase": config["max_steps"], "export_proposals_per_phase": config["max_proposals"]}
@@ -130,6 +175,8 @@ def prepare(root, args, config, baseline, candidate, candidate_commit, producer,
                 "snapshot_digest": st.digest(snapshot),
                 "acceptance_reservation": "reserved" if snapshot["reserved_keys"] else "not-yet-selected",
                 "production_authorized": False}
+    if scale is not None:
+        manifest["scale"] = scale
     root.mkdir(parents=True, exist_ok=False)
     st.atomic(root / "snapshot.json", snapshot, once=True)
     st.atomic(root / "manifest.json", manifest, once=True)
@@ -152,6 +199,9 @@ def load(root, manifest):
         st.check_pin(pin)
     fixed = manifest["fixed_openings"]
     if fixed is not None:
+        if fixed.get("selection") == "scale-v1":
+            verify_fixed(fixed)
+            return snapshot
         import table32_labels
 
         identity = table32_labels.dataset_identity(fixed["corpus"], fixed["labels"], fixed["phases"],
@@ -179,6 +229,9 @@ def fixed_rows(manifest):
         return
     import table32_labels
 
+    if fixed.get("selection") == "scale-v1":
+        yield from map(labeled_row, table32_labels.scale_rows(fixed["corpus"], fixed["labels"], fixed["identity"]))
+        return
     yield from map(labeled_row, table32_labels.iter_labeled(fixed["corpus"], fixed["labels"], fixed["phases"],
                        limit_per_phase=manifest["settings"]["data_0058"]["fixed_limit_per_phase"],
                        exclude_ids=fixed["excluded_ids"]))

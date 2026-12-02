@@ -1,11 +1,12 @@
 use std::io::{self, BufRead, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use reversi_ai::config::{AiConfig, DecisionMoveConfig};
 use reversi_ai::eval::novice::NoviceEvaluator;
 use reversi_ai::eval::strategic::StrategicEvaluator;
-use reversi_ai::eval::table32::{PartialTable32Evaluator, Table32Evaluator};
+use reversi_ai::eval::table32::{phase, PartialTable32Evaluator, Table32Evaluator};
 use reversi_ai::eval::trained::TrainedEvaluator;
-use reversi_ai::eval::BoardEvaluator;
+use reversi_ai::eval::{BoardEvaluator, EvalResult};
 use reversi_ai::search::{SearchBudget, SearchEngine, SearchOutcome, SearchResult};
 use reversi_engine::board::Board;
 use reversi_engine::types::{Color, Position};
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 fn usage() -> &'static str {
     "usage: reversi-ai-cli [--evaluator strategic|novice|trained|trained-table32|trained-table32-partial] [--trained-artifact PATH] [--fallback-artifact PATH] [--opening-depth N] \
 --midgame-depth N --endgame-depth N [--exact-solver-empty-squares N] \
-[--profile strong-engine-hcap-v1] [--time-limit-ms N] [--node-limit N] [--unbounded-search] [--exact-cache-scope turn|game] (default: turn; explicit game is diagnostic only)\n\nadvisor mode: --advisor-analysis [--print-advisor-config-id] --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\ndecision-move match mode: --decision-move-phases --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\nstdin/stdout protocol: position_id<TAB>64-char-board<TAB>B|W -> position_id<TAB>move|pass (advisor: JSON v2)\n\nXOT opening mode: --xot-opening [large|small]"
+[--profile strong-engine-hcap-v1] [--time-limit-ms N] [--node-limit N] [--unbounded-search] [--exact-cache-scope turn|game] [--trace-table32-phases] (default cache scope: turn; explicit game is diagnostic only)\n\nadvisor mode: --advisor-analysis [--print-advisor-config-id] --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\ndecision-move match mode: --decision-move-phases --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\nstdin/stdout protocol: position_id<TAB>64-char-board<TAB>B|W -> position_id<TAB>move|pass (advisor: JSON v2)\n\nXOT opening mode: --xot-opening [large|small]"
 }
 
 fn parse_u8(value: &str, option: &str) -> Result<u8, String> {
@@ -54,6 +55,7 @@ struct CliArgs {
     decision_move_config: Option<DecisionMoveConfig>,
     print_advisor_config_id: bool,
     exact_cache_scope: String,
+    trace_table32_phases: bool,
 }
 
 fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, String> {
@@ -67,6 +69,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
     let mut unbounded_search = false;
     let mut explicit_search_limit = false;
     let mut exact_cache_scope = String::from("turn");
+    let mut trace_table32_phases = false;
     let mut profile = None;
     let mut has_explicit_config = false;
     let mut has_endgame_depth = false;
@@ -116,6 +119,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
             }
             "--unbounded-search" => unbounded_search = true,
             "--exact-cache-scope" => exact_cache_scope = value()?,
+            "--trace-table32-phases" => trace_table32_phases = true,
             "--profile" => profile = Some(value()?),
             "--advisor-analysis" => advisor_analysis = true,
             "--print-advisor-config-id" => print_advisor_config_id = true,
@@ -153,6 +157,15 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
     }
     if (evaluator == "trained-table32-partial") != fallback_artifact.is_some() {
         return Err("--fallback-artifact is required only for trained-table32-partial".into());
+    }
+    if trace_table32_phases
+        && (advisor_analysis
+            || !matches!(
+                evaluator.as_str(),
+                "trained-table32" | "trained-table32-partial"
+            ))
+    {
+        return Err("--trace-table32-phases requires a table32 match evaluator".into());
     }
     if !matches!(exact_cache_scope.as_str(), "game" | "turn") {
         return Err("--exact-cache-scope must be game or turn".to_string());
@@ -201,6 +214,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
         decision_move_config,
         print_advisor_config_id,
         exact_cache_scope,
+        trace_table32_phases,
     })
 }
 
@@ -293,6 +307,45 @@ fn print_xot_opening(mut args: impl Iterator<Item = String>) -> Result<(), Strin
     Ok(())
 }
 
+struct TracedTable32<'a, E> {
+    evaluator: E,
+    selected_phase: fn(&E, &Board) -> Option<usize>,
+    phases: &'a AtomicU64,
+}
+
+impl<E: BoardEvaluator> BoardEvaluator for TracedTable32<'_, E> {
+    fn evaluate(&self, board: &Board, color: Color) -> EvalResult {
+        let result = self.evaluator.evaluate(board, color);
+        if let Some(selected) = (self.selected_phase)(&self.evaluator, board) {
+            self.phases.fetch_or(1 << selected, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn name(&self) -> &str {
+        self.evaluator.name()
+    }
+
+    fn context_fingerprint(&self) -> u64 {
+        self.evaluator.context_fingerprint()
+    }
+}
+
+fn table32_match_evaluator<'a, E: BoardEvaluator + 'a>(
+    evaluator: E,
+    selected_phase: fn(&E, &Board) -> Option<usize>,
+    trace: Option<&'a AtomicU64>,
+) -> Box<dyn BoardEvaluator + 'a> {
+    match trace {
+        Some(phases) => Box::new(TracedTable32 {
+            evaluator,
+            selected_phase,
+            phases,
+        }),
+        None => Box::new(evaluator),
+    }
+}
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "--xot-opening") {
@@ -300,6 +353,8 @@ fn main() -> Result<(), String> {
         return print_xot_opening(args);
     }
     let args = parse_args_from(args)?;
+    let evaluated_phases = AtomicU64::new(0);
+    let trace = args.trace_table32_phases.then_some(&evaluated_phases);
     let evaluator: Box<dyn BoardEvaluator> = match args.evaluator.as_str() {
         "strategic" => Box::new(StrategicEvaluator::new()),
         "novice" => Box::new(NoviceEvaluator::new()),
@@ -311,24 +366,32 @@ fn main() -> Result<(), String> {
             )
             .map_err(|error| error.to_string())?,
         ),
-        "trained-table32" => Box::new(Table32Evaluator::from_path(
-            args.trained_artifact
-                .as_deref()
-                .expect("table32 path was validated"),
-        )?),
-        "trained-table32-partial" => Box::new(PartialTable32Evaluator::from_path(
-            args.trained_artifact
-                .as_deref()
-                .expect("partial path was validated"),
-            Box::new(
-                TrainedEvaluator::from_path(
-                    args.fallback_artifact
-                        .as_deref()
-                        .expect("fallback path was validated"),
-                )
-                .map_err(|error| error.to_string())?,
-            ),
-        )?),
+        "trained-table32" => table32_match_evaluator(
+            Table32Evaluator::from_path(
+                args.trained_artifact
+                    .as_deref()
+                    .expect("table32 path was validated"),
+            )?,
+            |_, board| Some(phase(board)),
+            trace,
+        ),
+        "trained-table32-partial" => table32_match_evaluator(
+            PartialTable32Evaluator::from_path(
+                args.trained_artifact
+                    .as_deref()
+                    .expect("partial path was validated"),
+                Box::new(
+                    TrainedEvaluator::from_path(
+                        args.fallback_artifact
+                            .as_deref()
+                            .expect("fallback path was validated"),
+                    )
+                    .map_err(|error| error.to_string())?,
+                ),
+            )?,
+            PartialTable32Evaluator::selected_phase,
+            trace,
+        ),
         _ => unreachable!("evaluator was checked while parsing arguments"),
     };
     if args.print_advisor_config_id {
@@ -410,6 +473,9 @@ fn main() -> Result<(), String> {
             stdout.flush().map_err(|error| format!("stdout: {error}"))?;
             continue;
         }
+        if let Some(phases) = trace {
+            phases.store(0, Ordering::Relaxed);
+        }
         let decision_started = Instant::now();
         let match_config = match_config_for_board(&args, &board);
         let (move_name, search_result) = choose_move(
@@ -425,8 +491,14 @@ fn main() -> Result<(), String> {
             SearchOutcome::Pass => "pass",
             SearchOutcome::GameOver => "game_over",
         };
+        let phase_trace = trace.map_or_else(String::new, |phases| {
+            format!(
+                "\ttable32_phase_mask={:015x}",
+                phases.load(Ordering::Relaxed)
+            )
+        });
         eprintln!(
-            "search_diagnostic_v1\tposition_id={}\telapsed_us={}\tnodes={}\texact={}\tscore={}\tcompleted_depth={}\toutcome={}\tcache_probes={}\tcache_hits={}\tcache_stores={}",
+            "search_diagnostic_v1\tposition_id={}\telapsed_us={}\tnodes={}\texact={}\tscore={}\tcompleted_depth={}\toutcome={}\tcache_probes={}\tcache_hits={}\tcache_stores={}{}",
             fields[0],
             decision_started.elapsed().as_micros(),
             search_result.nodes_searched,
@@ -437,6 +509,7 @@ fn main() -> Result<(), String> {
             search_result.exact_cache.probes,
             search_result.exact_cache.hits,
             search_result.exact_cache.stores,
+            phase_trace,
         );
         eprintln!(
             "score_contract_v1\tposition_id={}\tscore_contract={}\tsearch_semantics_version={}",
@@ -490,6 +563,32 @@ mod tests {
         assert_eq!(parsed.evaluator, "trained-table32");
         assert_eq!(parsed.trained_artifact.as_deref(), Some("candidate.json"));
         assert!(args(&["--trained-artifact", "candidate.json"]).is_err());
+    }
+
+    #[test]
+    fn opening_search_records_the_table32_leaf_phase() {
+        assert!(args(&["--trace-table32-phases"]).is_err());
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../data/table32-fixture.json")).unwrap();
+        let trace = AtomicU64::new(0);
+        let evaluator = table32_match_evaluator(
+            Table32Evaluator::from_json_value(fixture["artifact"].clone()).unwrap(),
+            |_, board| Some(phase(board)),
+            Some(&trace),
+        );
+        let config = AiConfig::new(1, 1, 1).with_exact_solver_empty_squares(0);
+        let (_, result) = choose_move(
+            &mut SearchEngine::new(),
+            evaluator.as_ref(),
+            &Board::new(),
+            Color::Black,
+            &config,
+            &SearchBudget::unbounded(),
+        );
+        assert_eq!(result.completed_depth, 1);
+        let phases = trace.load(Ordering::Relaxed);
+        assert_ne!(phases & (1 << 1), 0);
+        assert_eq!(phases >> 2, 0);
     }
 
     #[test]
