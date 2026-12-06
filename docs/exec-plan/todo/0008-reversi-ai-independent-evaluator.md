@@ -23,7 +23,7 @@ detail is intentionally deferred.
 - (MODIFY) future `docs/specs/reversi-ai.md` and design decision record --
   specify each accepted feature and user-visible explanation behavior.
 - (NEW) detailed child plans for feature definitions, parameter artifacts, and
-  balanced self-play/GA optimization.
+  balanced self-play/genetic algorithm optimization.
 - (MODIFY) future evaluator, training/tournament tools, and fixtures -- exact
   paths are N/A - detail required before execution.
 - (DELETE) this parent only after its approved child plans have completed.
@@ -35,8 +35,7 @@ detail is intentionally deferred.
   and empty-region parity.
 - Specify phase behavior and explanation mapping for every accepted feature.
 - Make weights and phase cutoffs reproducible parameter vectors.
-- Run balanced, color-swapped, opening-rotated self-play; use genetic search or
-  another approved optimizer and retain seeds, raw games, and acceptance gates.
+- Run balanced, color-swapped, opening-rotated self-play; use the genetic algorithm described below and retain seeds, raw games, and acceptance gates.
 
 ## Verification
 
@@ -64,17 +63,22 @@ N/A
    調整用と採用判定用の開始局面を凍結し、対戦相手別成績、引き分け、先後、
    開始局面ペア単位の不確かさ、対局ログを保存する。既存の対局ランナーと
    Oracle アダプターを候補にし、短い試験、再開、入力識別、進捗を仕様化する。
-4. GA は各着手番号 1〜60 の重みを持つ案と、少数の制御点から全 60 手の
-   重みを補間する案を、同一の対局予算で比較する。現行重みと手調整した少数の
-   プロファイルを基準に置く。初期世代を固定相手で絞り、残った候補を総当たり
-   させる方式も比較する。特徴の追加効果は個別に外した候補で調べる。パスは
-   手数を進めない。結果が不確かな段差には追加対局または同じ強さ帯を使う。
-5. 最強個体と段階別の対戦相手を選ぶ。Novice を起点とする 10 級〜三段の
-   ゲーム内難易度は仮ラベルとし、実測した相手別成績・隣接帯との勝率で校正する。
-   実際の段級位への対応を表示するには、人間との別途測定が要る。X 打ち好き・
-   辺重視は、重みへのバイアスと、同程度の候補から好みで選ぶ着手方式を比較する。
-   同じ強さ帯に収まることと、機会あたりの X 打ち率・辺着手率が増えることを
-   独立対局で確認する。
+4. 遺伝的アルゴリズム（genetic algorithm、GA）で、評価要素数 × 60 手の
+   重みを直接調整する。各個体は着手番号 1〜60 のそれぞれに各評価要素の重みを
+   持ち、パスでは着手番号を進めない。対局成績を適応度として選抜・交叉・突然変異を
+   繰り返す。現行重みと手調整した少数のプロファイルを基準に置き、特徴の追加効果は
+   個別に外した候補で調べる。初期世代を固定相手で絞り、残った候補を総当たり
+   させる方式も比較する。
+5. ゲーム内の強さをレベル 1〜30 に校正する。レベル 1 はランダム着手または
+   対局で同程度と確認できたエンジン、レベル 30 は Oracle の level 21 前後を
+   アンカーとする。Oracle の正確な設定は詳細計画で固定する。隣接レベルは
+   対戦成績で区別し、上位側の勝率 60% や 70% を優位の目安候補とする。
+   1〜2 レベル下でも勝てることを確認し、引き分けを含む勝・分・敗と勝率の
+   不確かさを記録する。差が判定できない候補は追加対局または同じ強さ帯で扱う。
+   現実の段級位との対応や人間との対局は評価手法の対象外とする。
+   X 打ち好き・辺重視は、重みへのバイアスと、同程度の候補から好みで選ぶ方式を
+   比較する。同じ強さ帯に収まることと、機会あたりの X 打ち率・辺着手率が増える
+   ことを独立対局で確認する。
 6. スコア表示は 0062 の診断後に判断する。完全読みは winner-empty-v1 の
    石差を使う。未解決局面では同一評価単位の最善候補との差、または独立した
    プロジェクト内対局・完全読み可能局面を使った予測石差の校正を比較する。
