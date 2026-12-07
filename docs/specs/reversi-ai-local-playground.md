@@ -34,18 +34,46 @@ A top-level error for a failed `start` or `resume` identifies the request in `re
 
 At the start of each Human turn with an Advisor, the server automatically requests all legal-move scores from a separate analysis process; this never plays a move. Each project Advisor owns a dedicated persistent CLI child with frozen configuration. Its configuration identity is obtained without blocking Human moves or other sessions. Oracle analysis uses an external adapter independent of match GTP processes and rechecks the executable digest before adapter launch. A Human can move while analysis runs. A move, pass, replacement, or expiry cancels pending work, including adapter subprocesses, and clears its result; stale completions cannot change the new position. The server accepts a completed result only for the same session, revision, board, side, configuration, and exact legal-move set. A reconnect receives current pending or completed Advisor state. Failure clears pending, reports an Advisor error, and leaves the game playable.
 
-Until all scores arrive, legal destinations remain `●` and “Advisor 思考中…” appears beside the current Human name. The UI replaces all legal `●` together with the selected Advisor's signed, rounded scores. Finite values round to the nearest integer with half values away from zero; rounded zero, including negative zero, displays as `+0`. No partial result appears. Scores from different Advisors or heuristic and exact analysis have no shared scale.
+Until all scores arrive, legal destinations remain `●` and “Advisor 思考中…”
+appears beside the current Human name. Failed or incomplete candidate sets
+leave the legal dots in place, with any reported Advisor error shown in the UI.
+For Novice, Trained, and Oracle, a complete result replaces the dots together
+with signed scores rounded to the nearest integer, with half values away from
+zero. Rounded zero, including negative zero, displays as `+0`.
 
-For a complete Strategic result on the current Human turn, an explanation panel
-beside the board (below it on narrow screens) shows one legal candidate at a time.
-Hovering a candidate with a mouse or focusing it with the keyboard shows its
-observation. The panel also offers candidate buttons for touch and keyboard.
-These interactions only select the explanation. Activating a board square
-still plays the move. The panel shows the candidate coordinate, opponent
-legal-move count, immediate corner replies when present, flipped count,
-openness, and any opponent pass or game over. It clears the previous
-explanation on moves, passes, session changes, disconnection, or unavailable
-Strategic scores.
+For Strategic, the board, accessible cell names, and candidate explanations
+use the same complete candidate set for the current Human turn. Every score
+must carry a Boolean `exact` flag. The display uses two scales from the side
+to move's perspective:
+
+- For each `exact=false` candidate, subtract the highest heuristic value in
+  that same set of `exact=false` candidates. The scores are integers from
+  shared Rust analysis. The difference is measured in evaluation points for
+  the same position, side, Advisor settings, and completed search depth. Every
+  candidate tied for the highest heuristic value displays `0`.
+- For each `exact=true` candidate, show the signed solved disc margin under
+  `winner-empty-v1`, which assigns remaining empty squares to the winner.
+  A draw displays `0石`. Exactness comes from each candidate's flag.
+
+Board hints include `差` for a heuristic difference or `石` for a solved
+margin. The legend, accessible cell names, and the selected candidate's
+explanation spell out each scale. The legend identifies `0` as the highest
+heuristic evaluation among the heuristic candidates. The display gives no
+overall ranking across the two scales. If any Strategic score lacks a Boolean
+`exact` flag, all legal destinations remain dots and the legend is hidden.
+
+For a complete Strategic result, an explanation panel beside the board (below
+it on narrow screens) shows one legal candidate at a time. Hovering a
+candidate or focusing its board cell selects it for inspection. The panel also
+offers candidate buttons for touch and keyboard. Activating a board cell plays
+the move. For a selected candidate, the panel separates the search result
+used for move selection from the observations immediately after playing that
+move: opponent legal-move count, immediate corner replies when present,
+flipped count, openness, and any opponent pass or game over.
+
+The UI clears prior Advisor hints, scales, and explanations on move
+submission, pass, game over, session replacement, and disconnect. After
+reconnect it renders Advisor state from the current snapshot.
 
 The 8×8 board keeps a square outline and equal cell dimensions at a given viewport size. Its width and height do not change as turns advance or legal destinations switch between dots, Advisor scores, pieces, and empty cells. The board may resize when the viewport changes.
 
