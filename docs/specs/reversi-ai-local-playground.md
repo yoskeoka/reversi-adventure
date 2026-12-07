@@ -36,6 +36,17 @@ At the start of each Human turn with an Advisor, the server automatically reques
 
 Until all scores arrive, legal destinations remain `●` and “Advisor 思考中…” appears beside the current Human name. The UI replaces all legal `●` together with the selected Advisor's signed, rounded scores. Finite values round to the nearest integer with half values away from zero; rounded zero, including negative zero, displays as `+0`. No partial result appears. Scores from different Advisors or heuristic and exact analysis have no shared scale.
 
+For a complete Strategic result on the current Human turn, an explanation panel
+beside the board (below it on narrow screens) shows one legal candidate at a time.
+Hovering a candidate with a mouse or focusing it with the keyboard shows its
+observation. The panel also offers candidate buttons for touch and keyboard.
+These interactions only select the explanation. Activating a board square
+still plays the move. The panel shows the candidate coordinate, opponent
+legal-move count, immediate corner replies when present, flipped count,
+openness, and any opponent pass or game over. It clears the previous
+explanation on moves, passes, session changes, disconnection, or unavailable
+Strategic scores.
+
 The 8×8 board keeps a square outline and equal cell dimensions at a given viewport size. Its width and height do not change as turns advance or legal destinations switch between dots, Advisor scores, pieces, and empty cells. The board may resize when the viewport changes.
 
 An opponent move is broadcast immediately. A forced pass is explicit in the last-pass field and advances revision. Terminal snapshots contain the winner or draw. AI thinking is visible while a bounded query runs. Process failure and timeout report their cause; replacing/expiring a session ends its children. Rejected human requests are recoverable; process and AI errors stop automatic play until a new game.
@@ -49,7 +60,7 @@ The server invokes the verified project CLI as `reversi-ai-cli --xot-opening [la
 An explicit project-AI CLI analysis mode and an independent external Oracle
 analysis command accept a position ID, the 64-character board and side `B` or
 `W`. Each successful request emits exactly one newline-delimited JSON object:
-`{schema_version:1, position_id, board, side, config_id, outcome,
+`{schema_version:2, score_contract:"winner-empty-v1", position_id, board, side, config_id, outcome,
 completed_depth, exact, scores:[{move, value, completed_depth, exact}]}`.
 `outcome` is `move`, `pass`, or `game_over`. Scores cover each legal coordinate
 exactly once for `move`, and are empty otherwise. Values are finite and from
@@ -59,6 +70,20 @@ depth and `exact=true`. Root `exact` is true only when every candidate is exact.
 No partial set is a successful response. Consumers validate the schema,
 position, board, side, config identity, legal-move set, uniqueness, and depth
 consistency before display; a stale response never changes the board.
+
+Each Strategic score also contains
+`observation: {opponent_legal_moves, opponent_corners, flipped_discs, openness,
+next}`. Counts are nonnegative integers, with at least one flipped disc for a
+legal candidate. Openness is at most seven times the flipped count.
+`opponent_corners` is an array of unique corner coordinates ordered from
+`a1`, `h1`, `a8`, `h8`. The opponent count, corners, and next state agree with
+the legal replies on the immediate child board, and the flipped count
+matches the discs changed by the move. `next` is `opponent_move`,
+`opponent_pass`, or `game_over`. The server rejects a missing or malformed
+observation, including counts outside the available disc or move ranges.
+Only a fully validated Strategic candidate set is published in the snapshot,
+with each score's `exact` flag and `observation`. Novice, Trained, and Oracle
+continue to publish their score-only snapshots.
 
 Oracle advisor analysis uses the pinned external `-solve` child-position batch.
 Its separately validated configuration specifies opening and midgame depths,

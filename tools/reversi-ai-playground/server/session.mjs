@@ -4,15 +4,28 @@ import { readFileSync, readdirSync, lstatSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { LineProcess } from './processes.mjs';
-import { INITIAL_BOARD, advance, legalMoves, other, play } from './rules.mjs';
+import { INITIAL_BOARD, advance, flips, indexOf, legalMoves, other, play } from './rules.mjs';
 
 export const LIMITS = { openingDepth: [1, 12], midgameDepth: [1, 16], exact: [0, 30] };
 const AI = new Set(['strategic', 'novice', 'trained-baseline']);
 const ADVISORS = new Set([...AI, 'oracle']);
+const CORNERS = ['a1', 'h1', 'a8', 'h8'];
 const IDS = new Set(['human', 'strategic', 'novice', 'trained-baseline', 'random', 'oracle']);
 const LABELS = { human: 'Human', strategic: 'StrategicEvaluator', novice: 'NoviceEvaluator', 'trained-baseline': 'TrainedEvaluator (baseline)', random: 'Uniform random', oracle: 'External oracle' };
 const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const execFileAsync = promisify(execFile);
+
+function validateObservation(observation, replies, terminal, flippedDiscs) {
+  const corners = CORNERS.filter(corner => replies.includes(corner));
+  const next = replies.length ? 'opponent_move' : terminal ? 'game_over' : 'opponent_pass';
+  if (!observation || observation.opponent_legal_moves !== replies.length ||
+      observation.flipped_discs !== flippedDiscs ||
+      !Number.isInteger(observation.openness) || observation.openness < 0 ||
+      observation.openness > 7 * flippedDiscs ||
+      !Array.isArray(observation.opponent_corners) || observation.opponent_corners.length !== corners.length ||
+      !corners.every((corner, index) => observation.opponent_corners[index] === corner) ||
+      observation.next !== next) throw new Error('invalid Strategic Advisor observation');
+}
 function digestTree(root) {
   const hash = createHash('sha256');
   function visit(directory, prefix = '') {
@@ -232,6 +245,7 @@ export class Session {
   beginAdvisor() {
     if (this.closed || this.error || !this.turn || this.seat(this.turn).id !== 'human' || !this.seat(this.turn).advisor || this.advisor) return;
     const side = this.turn, revision = this.revision, board = this.board, sessionId = this.sessionId;
+    const advisor = this.seat(side).advisor;
     const moves = legalMoves(board, side);
     if (!moves.length) return;
     const positionId = `${sessionId}:${revision}:advisor`;
@@ -247,19 +261,25 @@ export class Session {
       if (result.schema_version !== 2 || result.score_contract !== 'winner-empty-v1' || result.position_id !== positionId || result.board !== board || result.side !== side ||
           result.outcome !== 'move' || !Number.isInteger(result.completed_depth) || result.completed_depth < 1 ||
           typeof result.exact !== 'boolean' || !Array.isArray(result.scores) || result.scores.length !== moves.length ||
-          result.config_id !== (this.seat(side).advisor.id === 'oracle' ? oracleConfigId(this.seat(side).advisor) : this.advisorConfigIds[side])) throw new Error('invalid Advisor response');
+          result.config_id !== (advisor.id === 'oracle' ? oracleConfigId(advisor) : this.advisorConfigIds[side])) throw new Error('invalid Advisor response');
       const seen = new Set();
       for (const score of result.scores) {
-        const child = moves.includes(score.move) ? play(board, side, score.move) : null;
-        const terminal = child && !legalMoves(child, other(side)).length && !legalMoves(child, side).length;
-        if (!moves.includes(score.move) || seen.has(score.move) || !Number.isFinite(score.value) ||
-            !Number.isInteger(score.completed_depth) || score.completed_depth < 0 || typeof score.exact !== 'boolean' ||
-            (terminal ? (!score.exact || score.completed_depth !== 1) :
-              (score.completed_depth !== result.completed_depth || score.exact !== result.exact))) throw new Error('invalid Advisor score');
+        if (!score || !moves.includes(score.move) || seen.has(score.move) || !Number.isFinite(score.value) ||
+            !Number.isInteger(score.completed_depth) || score.completed_depth < 0 || typeof score.exact !== 'boolean') throw new Error('invalid Advisor score');
+        const child = play(board, side, score.move);
+        const replies = legalMoves(child, other(side));
+        const terminal = !replies.length && !legalMoves(child, side).length;
+        if (terminal ? (!score.exact || score.completed_depth !== 1) :
+          (score.completed_depth !== result.completed_depth || score.exact !== result.exact)) throw new Error('invalid Advisor score');
+        if (advisor.id === 'strategic') {
+          validateObservation(score.observation, replies, terminal, flips(board, side, indexOf(score.move)).length);
+        }
         seen.add(score.move);
       }
       if (result.exact !== result.scores.every(score => score.exact)) throw new Error('invalid Advisor exactness');
-      this.advisor = { seat: side, pending: false, scores: result.scores.map(({ move, value }) => ({ move, value })), error: null };
+      const scores = result.scores.map(({ move, value, exact, observation }) => advisor.id === 'strategic'
+        ? { move, value, exact, observation } : { move, value });
+      this.advisor = { seat: side, pending: false, scores, error: null };
       this.publish();
     })().catch(error => {
       if (this.closed || this.revision !== revision || this.board !== board || this.turn !== side || !this.advisor?.pending) return;

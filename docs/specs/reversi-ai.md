@@ -612,7 +612,9 @@ Hand-tuned weights based on known Othello strategy. Evaluates:
 - **Stability**: Counts stable discs (can never be flipped). Corner-anchored stability propagation.
 - **Mobility**: Legal move count differential. Most important midgame factor.
 - **Edge control**: Edge disc patterns. Rewards controlled edges.
-- **Parity**: Empty region parity. Last-move advantage in endgame.
+- **Parity**: The weighted heuristic term is +15 for an odd number of empty
+  squares and −15 for an even number, regardless of color. The exact solver
+  uses separate empty-region move ordering.
 - **Piece count**: Disc differential. Only significant in endgame (stone count > 50).
 
 ### NoviceEvaluator
@@ -696,6 +698,24 @@ In the exact region, a set succeeds only after every candidate is proven.
 Pass and game-over positions return an empty score set with an explicit outcome.
 Advisor values are evaluator-specific and are not comparable across AIs or
 between heuristic and exact searches.
+
+The shared candidate observation API takes a board, mover, and candidate
+coordinate. It returns no observation for an illegal move. For a legal move,
+it reports the number of opponent legal moves and which of the four corners
+the opponent can legally play immediately after the move. It reports the
+number of discs flipped by the mover and their
+[openness](https://bassy84.net/othello-kaihoudo.html). Openness sums, for
+each flipped disc, the empty squares in its eight-neighbor area on the board
+after the move. An empty square adjacent to multiple flipped discs contributes
+once per disc. The newly placed disc is excluded from this sum.
+
+With zero opponent moves, the observation distinguishes an opponent pass
+when the mover still has a legal move from game over when neither side does.
+These observations describe the immediate position. An available corner is
+a warning and openness supports comparison within the same position.
+Neither supplies a verdict or a decomposition of a searched score. Strategic
+CLI analysis attaches one observation to each candidate after search, including
+exact candidates. Pass and game-over responses still have empty score sets.
 
 ## Search
 

@@ -49,6 +49,74 @@ pub struct MoveExplanation {
 /// Corner bit indices.
 const CORNERS: [u8; 4] = [0, 7, 56, 63];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateNext {
+    OpponentMove,
+    OpponentPass,
+    GameOver,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateObservation {
+    pub opponent_legal_moves: u32,
+    pub opponent_corners: Vec<Position>,
+    pub flipped_discs: u32,
+    pub openness: u32,
+    pub next: CandidateNext,
+}
+
+/// Describes the board immediately after a legal candidate move.
+pub fn observe_candidate(
+    board: &Board,
+    mover: Color,
+    candidate: Position,
+) -> Option<CandidateObservation> {
+    if candidate.row >= 8 || candidate.col >= 8 || board.occupied() & candidate.bit_mask() != 0 {
+        return None;
+    }
+    let mut flips = moves::flipped_pieces(board, mover, candidate);
+    if flips == 0 {
+        return None;
+    }
+
+    let flipped_discs = flips.count_ones();
+    let child = moves::make_move_with_flips(board, mover, candidate, flips);
+    let empty = child.empty_cells();
+    let replies = moves::legal_moves(&child, mover.opponent());
+    let opponent_corners = CORNERS
+        .into_iter()
+        .map(Position::from_bit_index)
+        .filter(|corner| replies & corner.bit_mask() != 0)
+        .collect();
+    let next = if replies != 0 {
+        CandidateNext::OpponentMove
+    } else if moves::has_legal_move(&child, mover) {
+        CandidateNext::OpponentPass
+    } else {
+        CandidateNext::GameOver
+    };
+
+    let mut openness = 0;
+    while flips != 0 {
+        let disc = Position::from_bit_index(flips.trailing_zeros() as u8);
+        flips &= flips - 1;
+        for row in disc.row.saturating_sub(1)..=(disc.row + 1).min(7) {
+            for col in disc.col.saturating_sub(1)..=(disc.col + 1).min(7) {
+                // The flipped disc itself is occupied.
+                openness += u32::from(empty & Position::new(row, col).bit_mask() != 0);
+            }
+        }
+    }
+
+    Some(CandidateObservation {
+        opponent_legal_moves: replies.count_ones(),
+        opponent_corners,
+        flipped_discs,
+        openness,
+        next,
+    })
+}
+
 /// Generate explanation for a search result.
 pub fn generate_explanation(
     board: &Board,
@@ -148,6 +216,94 @@ fn determine_primary_reason(delta: &EvalFactors) -> ExplainTag {
 mod tests {
     use super::*;
     use crate::eval::EvalResult;
+
+    fn fixture(cells: &str) -> Board {
+        assert_eq!(cells.len(), 64);
+        let mut board = Board::empty();
+        for (index, cell) in cells.bytes().enumerate() {
+            let color = match cell {
+                b'B' => Color::Black,
+                b'W' => Color::White,
+                _ => continue,
+            };
+            board.set(Position::from_bit_index(index as u8), color);
+        }
+        board
+    }
+
+    #[test]
+    fn candidate_openness_counts_each_flipped_neighbor_without_wrapping() {
+        let cells = "WWWWWWW.WWWWWW..WWWWW...BWWWB...BWWBBB..B.......................";
+        let candidate = Position::new(6, 0);
+        let expected = CandidateObservation {
+            opponent_legal_moves: 0,
+            opponent_corners: vec![],
+            flipped_discs: 3,
+            // b7 borders a6, while the empty b6 borders both a5 and a6.
+            openness: 3,
+            next: CandidateNext::OpponentPass,
+        };
+        let board = fixture(cells);
+        assert_eq!(
+            observe_candidate(&board, Color::White, candidate),
+            Some(expected.clone())
+        );
+        let swapped = fixture(&cells.replace('B', "x").replace('W', "B").replace('x', "W"));
+        assert_eq!(
+            observe_candidate(&swapped, Color::Black, candidate),
+            Some(expected)
+        );
+        assert_eq!(
+            observe_candidate(&board, Color::White, Position::new(5, 0)),
+            None
+        );
+    }
+
+    #[test]
+    fn corner_replies_follow_the_board_and_keep_their_geometry() {
+        let board = fixture(".........W.......BWB.......WB......BW...........................");
+        for transform in [
+            |position: Position| position,
+            |position: Position| Position::new(position.col, 7 - position.row),
+            |position: Position| Position::new(position.row, 7 - position.col),
+        ] {
+            let mut transformed = Board::empty();
+            for index in 0..64 {
+                let position = Position::from_bit_index(index);
+                for color in [Color::Black, Color::White] {
+                    if board.pieces(color) & position.bit_mask() != 0 {
+                        transformed.set(transform(position), color);
+                    }
+                }
+            }
+            let observation =
+                observe_candidate(&transformed, Color::Black, transform(Position::new(0, 1)))
+                    .unwrap();
+            assert_eq!(
+                observation.opponent_corners,
+                vec![transform(Position::new(0, 0))]
+            );
+            assert_eq!(
+                (observation.opponent_legal_moves, observation.openness),
+                (7, 5)
+            );
+        }
+        let safe_x = fixture(".................BBB.......WB......BW...........................");
+        assert!(
+            observe_candidate(&safe_x, Color::White, Position::new(1, 1))
+                .unwrap()
+                .opponent_corners
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn candidate_can_end_the_game_with_empty_squares() {
+        let board = fixture(".WB.....BW........B.............................................");
+        let observation = observe_candidate(&board, Color::Black, Position::new(0, 0)).unwrap();
+        assert_eq!(observation.opponent_legal_moves, 0);
+        assert_eq!(observation.next, CandidateNext::GameOver);
+    }
 
     #[test]
     fn test_forced_move() {

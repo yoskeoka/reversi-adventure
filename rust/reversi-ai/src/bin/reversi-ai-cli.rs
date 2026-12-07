@@ -7,6 +7,7 @@ use reversi_ai::eval::strategic::StrategicEvaluator;
 use reversi_ai::eval::table32::{phase, PartialTable32Evaluator, Table32Evaluator};
 use reversi_ai::eval::trained::TrainedEvaluator;
 use reversi_ai::eval::{BoardEvaluator, EvalResult};
+use reversi_ai::explain::{observe_candidate, CandidateNext};
 use reversi_ai::search::{SearchBudget, SearchEngine, SearchOutcome, SearchResult};
 use reversi_engine::board::Board;
 use reversi_engine::types::{Color, Position};
@@ -457,12 +458,29 @@ fn main() -> Result<(), String> {
                 .scores
                 .iter()
                 .map(|score| {
-                    serde_json::json!({
+                    let mut candidate = serde_json::json!({
                         "move": move_name(score.position), "value": score.value,
                         "completed_depth": score.completed_depth, "exact": score.exact,
-                    })
+                    });
+                    if args.evaluator == "strategic" {
+                        let observation = observe_candidate(&board, color, score.position)
+                            .ok_or("Advisor returned an illegal candidate")?;
+                        let next = match observation.next {
+                            CandidateNext::OpponentMove => "opponent_move",
+                            CandidateNext::OpponentPass => "opponent_pass",
+                            CandidateNext::GameOver => "game_over",
+                        };
+                        candidate["observation"] = serde_json::json!({
+                            "opponent_legal_moves": observation.opponent_legal_moves,
+                            "opponent_corners": observation.opponent_corners.into_iter().map(move_name).collect::<Vec<_>>(),
+                            "flipped_discs": observation.flipped_discs,
+                            "openness": observation.openness,
+                            "next": next,
+                        });
+                    }
+                    Ok(candidate)
                 })
-                .collect::<Vec<_>>();
+                .collect::<Result<Vec<_>, &str>>()?;
             let response = serde_json::json!({
                 "schema_version": 2, "score_contract": reversi_ai::search::SCORE_CONTRACT, "position_id": fields[0], "board": fields[1],
                 "side": fields[2], "config_id": analysis.config_id, "outcome": outcome,
