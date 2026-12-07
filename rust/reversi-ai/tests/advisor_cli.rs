@@ -35,6 +35,10 @@ fn maximum_match_and_advisor_settings_remain_budget_bounded() {
 }
 
 fn invoke(args: &[&str]) -> (bool, String) {
+    invoke_position(args, INITIAL, "B")
+}
+
+fn invoke_position(args: &[&str], board: &str, side: &str) -> (bool, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_reversi-ai-cli"))
         .args(args)
         .stdin(Stdio::piped())
@@ -42,7 +46,7 @@ fn invoke(args: &[&str]) -> (bool, String) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    writeln!(child.stdin.take().unwrap(), "p1\t{INITIAL}\tB").unwrap();
+    writeln!(child.stdin.take().unwrap(), "p1\t{board}\t{side}").unwrap();
     let output = child.wait_with_output().unwrap();
     (
         output.status.success(),
@@ -78,6 +82,15 @@ fn advisor_cli_emits_complete_json_and_match_mode_stays_tab_delimited() {
     let scores = value["scores"].as_array().unwrap();
     assert_eq!(scores.len(), 4);
     assert!(scores.iter().all(|score| score["completed_depth"] == 2));
+    for score in scores {
+        assert_eq!(
+            score["observation"],
+            serde_json::json!({
+                "opponent_legal_moves": 3, "opponent_corners": [], "flipped_discs": 1,
+                "openness": 4, "next": "opponent_move",
+            })
+        );
+    }
     let (ok, output) = invoke(&[
         "--opening-depth",
         "1",
@@ -90,6 +103,39 @@ fn advisor_cli_emits_complete_json_and_match_mode_stays_tab_delimited() {
     ]);
     assert!(ok);
     assert!(output.starts_with("p1\t"));
+}
+
+#[test]
+fn strategic_observations_preserve_exactness_and_mover_perspective() {
+    let board = ".WB.....BW........B.............................................";
+    let swapped = board.replace('B', "x").replace('W', "B").replace('x', "W");
+    let args = [
+        "--advisor-analysis",
+        "--opening-depth",
+        "2",
+        "--exact-solver-empty-squares",
+        "0",
+    ];
+    let mut reference = None;
+    for (board, side) in [(board, "B"), (&swapped, "W")] {
+        let (ok, output) = invoke_position(&args, board, side);
+        assert!(ok);
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["side"], side);
+        let scores = value["scores"].as_array().unwrap();
+        let terminal = scores.iter().find(|score| score["move"] == "a1").unwrap();
+        assert_eq!(terminal["value"], 64);
+        assert_eq!(terminal["exact"], true);
+        assert_eq!(terminal["observation"]["next"], "game_over");
+        assert!(scores
+            .iter()
+            .any(|score| score["exact"] == false && score["observation"].is_object()));
+        if let Some(black_scores) = &reference {
+            assert_eq!(scores, black_scores);
+        } else {
+            reference = Some(scores.clone());
+        }
+    }
 }
 
 #[test]

@@ -10,6 +10,7 @@ const config = { cli: '/unused', cliSha256: 'fixed', repoRoot: '/tmp', trained: 
 const strategic = { id: 'strategic', openingDepth: 2, midgameDepth: 4, exact: 16 };
 const human = { id: 'human' };
 const oracle = { ...strategic, id: 'oracle' };
+const startingObservation = { opponent_legal_moves: 3, opponent_corners: [], flipped_discs: 1, openness: 4, next: 'opponent_move' };
 const xotPosition = {
   notation: 'd3e3f2e2f1g1h1c2',
   board: '.....BBB..W.BW.....WW......BW......BW...........................',
@@ -116,7 +117,7 @@ test('XOT uses the selected list and passes the replayed position to the first p
   `);
   const opening = { kind: 'xot', list: 'small' };
   const ai = new Session({ black: strategic, white: human, opening }, local, () => {});
-  const advisor = new Session({ black: { ...human, advisor: strategic }, white: human, opening }, local, () => {});
+  const advisor = new Session({ black: { ...human, advisor: { ...strategic, id: 'novice' } }, white: human, opening }, local, () => {});
   t.after(() => { ai.close(); advisor.close(); });
   const legal = legalMoves(xotPosition.board, 'B');
   const received = [];
@@ -269,7 +270,9 @@ test('Advisor rejects incomplete and non-finite results without stopping play', 
 test('Advisor atomically accepts the exact legal set and reconnect snapshot retains it', async () => {
   const { session, messages } = game({ id: 'human', advisor: strategic });
   session.advisorConfigIds.B = 'project-ai-advisor-v2:0123456789abcdef';
-  const scores = session.snapshot().legal.map((move, index) => ({ move, value: index - 1.5, completed_depth: 2, exact: false }));
+  const scores = session.snapshot().legal.map((move, index) => ({
+    move, value: index - 1.5, completed_depth: 2, exact: false, observation: startingObservation
+  }));
   session.advisorProcesses.B = { command: async () => JSON.stringify({ schema_version: 2, score_contract: 'winner-empty-v1',
     position_id: `${session.sessionId}:0:advisor`, board: session.board, side: 'B',
     config_id: session.advisorConfigIds.B, outcome: 'move', completed_depth: 2, exact: false, scores }), close() {} };
@@ -277,9 +280,50 @@ test('Advisor atomically accepts the exact legal set and reconnect snapshot reta
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(session.advisor.pending, false);
   assert.deepEqual(session.snapshot().advisor.scores.map(({ move }) => move), session.snapshot().legal);
+  assert.deepEqual(session.snapshot().advisor.scores[0].observation, startingObservation);
   assert.equal(messages.filter(message => message.snapshot?.advisor?.scores).length, 1);
   session.publish(true);
   assert.deepEqual(messages.at(-1).snapshot.advisor, session.advisor);
+});
+
+test('Strategic Advisor rejects malformed, missing, or mismatched observations atomically', async () => {
+  for (const observation of [undefined, { ...startingObservation, openness: 8 },
+    { ...startingObservation, flipped_discs: 0 }, { ...startingObservation, opponent_legal_moves: 4 },
+    { ...startingObservation, opponent_corners: ['a1'] }, { ...startingObservation, next: 'opponent_pass' }]) {
+    const { session } = game({ id: 'human', advisor: strategic });
+    session.advisorConfigIds.B = 'project-ai-advisor-v2:0123456789abcdef';
+    const scores = session.snapshot().legal.map((move, index) => ({
+      move, value: 0, completed_depth: 2, exact: false, observation: index ? startingObservation : observation
+    }));
+    session.advisorProcesses.B = { command: async () => JSON.stringify({ schema_version: 2, score_contract: 'winner-empty-v1',
+      position_id: `${session.sessionId}:0:advisor`, board: session.board, side: 'B',
+      config_id: session.advisorConfigIds.B, outcome: 'move', completed_depth: 2, exact: false, scores }), close() {} };
+    session.beginAdvisor();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(session.advisor.error, /invalid Strategic Advisor observation/);
+    assert.equal(session.advisor.scores, null);
+    assert.equal(session.revision, 0);
+    assert.equal(session.error, null);
+  }
+});
+
+test('Strategic Advisor preserves exactness and observations for a mixed White candidate set', async () => {
+  const { session } = game(human, { ...human, advisor: strategic });
+  session.board = '.BW.....WB........W.............................................';
+  session.turn = 'W';
+  session.advisorConfigIds.W = 'project-ai-advisor-v2:0123456789abcdef';
+  const expected = [
+    { move: 'a1', value: 64, exact: true, observation: { opponent_legal_moves: 0, opponent_corners: [], flipped_discs: 2, openness: 4, next: 'game_over' } },
+    { move: 'c2', value: -85, exact: false, observation: { opponent_legal_moves: 3, opponent_corners: [], flipped_discs: 1, openness: 3, next: 'opponent_move' } },
+    { move: 'a3', value: -50, exact: false, observation: { opponent_legal_moves: 2, opponent_corners: [], flipped_discs: 1, openness: 3, next: 'opponent_move' } },
+  ];
+  session.advisorProcesses.W = { command: async () => JSON.stringify({ schema_version: 2, score_contract: 'winner-empty-v1',
+    position_id: `${session.sessionId}:0:advisor`, board: session.board, side: 'W',
+    config_id: session.advisorConfigIds.W, outcome: 'move', completed_depth: 2, exact: false,
+    scores: expected.map(score => ({ ...score, completed_depth: score.exact ? 1 : 2 })) }), close() {} };
+  session.beginAdvisor();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(session.snapshot().advisor.scores, expected);
 });
 
 test('Advisor rejects old schema and missing or mixed score contracts', async () => {
@@ -301,7 +345,7 @@ test('Advisor rejects old schema and missing or mixed score contracts', async ()
 test('Advisor rejects a repeated move even with the right number of scores', async () => {
   const { session } = game({ id: 'human', advisor: strategic });
   session.advisorConfigIds.B = 'project-ai-advisor-v2:0123456789abcdef';
-  const scores = session.snapshot().legal.map(() => ({ move: 'd3', value: 0, completed_depth: 2, exact: false }));
+  const scores = session.snapshot().legal.map(() => ({ move: 'd3', value: 0, completed_depth: 2, exact: false, observation: startingObservation }));
   session.advisorProcesses.B = { command: async () => JSON.stringify({ schema_version: 2, score_contract: 'winner-empty-v1',
     position_id: `${session.sessionId}:0:advisor`, board: session.board, side: 'B',
     config_id: session.advisorConfigIds.B, outcome: 'move', completed_depth: 2, exact: false, scores }), close() {} };
@@ -468,11 +512,15 @@ test('Human waiting and completed Advisor analysis are excluded from thinking to
     clock += 100;
     return JSON.stringify({ schema_version: 2, score_contract: 'winner-empty-v1', position_id: `${session.sessionId}:0:advisor`, board: session.board,
       side: 'B', config_id: session.advisorConfigIds.B, outcome: 'move', completed_depth: 2, exact: false,
-      scores: legalMoves(session.board, 'B').map(move => ({ move, value: 0, completed_depth: 2, exact: false })) });
+      scores: legalMoves(session.board, 'B').map(move => ({
+        move, value: 0, completed_depth: 2, exact: false, observation: startingObservation
+      })) });
   }, close() {} };
   session.beginAdvisor();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(session.advisor.pending, false);
+  assert.equal(session.advisor.error, null);
+  assert.equal(session.advisor.scores.length, 4);
   clock += 1000;
   await session.humanMove({ sessionId: session.sessionId, revision: 0, move: 'd3' });
   assert.deepEqual(session.snapshot().thinkingTimeMs, { B: 0, W: 0 });

@@ -53,6 +53,13 @@ dl { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: 10px; font-s
 dt { color: #9ec3a5; }
 dd { margin: 0; overflow-wrap: anywhere; }
 .advisor-status { color: #eace7c; font-weight: 700; }
+#candidate-panel { border-block: 1px solid #3b6047; margin: 17px 0; padding: 12px 0; }
+#candidate-title { margin: 0 0 10px; font-size: 1rem; }
+.candidate-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.candidate-buttons button { min-width: 44px; min-height: 44px; color: #e8f0e8; background: #0c1c13; border: 1px solid #56775d; border-radius: 8px; }
+.candidate-buttons button[aria-pressed="true"] { border-color: #86d59b; background: #335c42; }
+#candidate-detail p { margin: 10px 0 0; }
+#candidate-detail p:empty, #candidate-observations[hidden] { display: none; }
 .error { color: #ffbdb5; font-weight: 600; }
 .result { color: #eace7c; font-weight: 700; }
 details { margin-top: 18px; color: #afc8b3; font-size: .8rem; }
