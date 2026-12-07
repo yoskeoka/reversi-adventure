@@ -9,6 +9,6 @@
     "test": "node --test server/*.test.mjs && python3 -m unittest discover -s scripts -p 'test_*.py'"
   },
   "dependencies": { "ws": "^8.23.1" },
-  "devDependencies": { "@types/ws": "^8.18.2", "typescript": "^7.0.2", "vite": "^8.3.8" },
+  "devDependencies": { "@types/ws": "^8.18.2", "typescript": "^7.0.2", "vite": "^8.4.0" },
   "packageManager": "pnpm@10.17.1"
 }
