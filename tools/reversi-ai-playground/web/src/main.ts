@@ -13,6 +13,12 @@ type CandidateObservation = {
   next: "opponent_move" | "opponent_pass" | "game_over";
 };
 type AdvisorScore = { move: string; value: number; exact?: boolean; observation?: CandidateObservation };
+type StrategicDisplay = {
+  value: string;
+  unit: "差" | "石";
+  label: string;
+  observation: CandidateObservation;
+};
 type AdvisorState = { pending: boolean; scores: AdvisorScore[] | null; error: string | null; seat: "B" | "W" | null };
 type Snapshot = {
   sessionId: string;
@@ -59,11 +65,17 @@ app.innerHTML = `
     <section class="game" aria-label="対局">
       <div class="board-panel"><div class="board-labels" aria-hidden="true"><span></span><span>a</span><span>b</span><span>c</span><span>d</span><span>e</span><span>f</span><span>g</span><span>h</span></div><div class="board-with-ranks"><div class="ranks" aria-hidden="true"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span></div><div id="board" class="board" role="group" aria-label="Reversi 盤面"></div></div></div>
       <aside class="game-info"><p class="eyebrow">CURRENT GAME</p><h2 id="turn">対局を開始してください</h2><p id="activity" class="activity" aria-live="polite"></p><div class="score"><p><span class="disc black"></span> 黒 <strong id="black-count">2</strong></p><p><span class="disc white"></span> 白 <strong id="white-count">2</strong></p></div>
+        <ul id="advisor-legend" hidden>
+          <li id="heuristic-legend" hidden>差 — 探索候補内の最高評価との差（評価点）。0 はその中の最高評価。</li>
+          <li id="exact-legend" hidden>石 — 完全読みの石差（手番側）。</li>
+        </ul>
         <section id="candidate-panel" aria-labelledby="candidate-title" hidden>
           <h3 id="candidate-title">候補手の解説</h3>
           <div id="candidate-buttons" class="candidate-buttons" role="group" aria-label="解説を読む候補手"></div>
           <div id="candidate-detail" aria-live="polite" aria-atomic="true">
             <p id="candidate-coordinate"></p>
+            <p id="candidate-search" class="advisor-status"></p>
+            <p id="candidate-observation-heading"></p>
             <dl id="candidate-observations" hidden>
               <dt>相手の合法手</dt><dd id="candidate-replies"></dd>
               <dt>返した石</dt><dd id="candidate-flips"></dd>
@@ -87,8 +99,10 @@ let players: Player[] = [];
 let reconnectTimer: number | undefined;
 let intentionalClose = false;
 let candidatePosition: string | undefined;
-let candidateScores: Map<string, AdvisorScore> | null = null;
+let candidateScores: Map<string, StrategicDisplay> | null = null;
 let inspectedMove: string | undefined;
+let startingGame = false;
+let submittingMove = false;
 
 for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
   const cell = document.createElement("button");
@@ -104,7 +118,8 @@ for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
   cell.addEventListener("focus", () => inspectCandidate(move));
   cell.addEventListener("click", () => {
     if (!snapshot || !canMove(snapshot) || !snapshot.legal.includes(move)) return;
-    updateCandidatePanel();
+    submittingMove = true;
+    clearAdvisorDisplay();
     send({ type: "move", sessionId: snapshot.sessionId, revision: snapshot.revision, move });
   });
   cells.push(cell);
@@ -125,6 +140,8 @@ startButton.addEventListener("click", () => {
   const opening = openingChoice === "standard" ? { kind: "standard" } :
     openingChoice === "xot-small" ? { kind: "xot", list: "small" } : { kind: "xot" };
   showError("");
+  startingGame = true;
+  clearAdvisorDisplay();
   send({ type: "start", black, white, opening, ...(seed ? { seed: Number(seed) } : {}) });
 });
 
@@ -147,12 +164,19 @@ function connect() {
     if (message.type === "catalog") { players = message.players; renderCatalog(message); }
     else if (message.type === "snapshot") {
       if (message.token) localStorage.setItem(tokenKey, message.token);
+      if (message.snapshot.sessionId !== snapshot?.sessionId) startingGame = false;
+      if (message.snapshot.revision !== snapshot?.revision || message.snapshot.sessionId !== snapshot?.sessionId || message.snapshot.error) {
+        submittingMove = false;
+      }
       snapshot = message.snapshot;
       renderSnapshot(message.snapshot);
     } else if (message.type === "error") {
+      if (message.request === "start") startingGame = false;
       if (message.request === "resume" || message.replaced) {
         localStorage.removeItem(tokenKey);
         clearGame();
+      } else if (message.request === "start" && snapshot) {
+        renderSnapshot(snapshot);
       }
       showError(message.error ?? message.message ?? "サーバーエラー");
     }
@@ -160,8 +184,9 @@ function connect() {
   socket.addEventListener("close", () => {
     connection.textContent = "切断。再接続中…";
     startButton.disabled = true;
-    cells.forEach((cell) => { cell.disabled = true; });
-    updateCandidatePanel();
+    startingGame = false;
+    submittingMove = false;
+    clearAdvisorDisplay();
     if (!intentionalClose) reconnectTimer = window.setTimeout(connect, 1000);
   });
   socket.addEventListener("error", () => { connection.textContent = "接続エラー"; });
@@ -240,28 +265,15 @@ function readSearchSettings(field: HTMLFieldSetElement, id: string, role: "playe
 }
 
 function renderSnapshot(state: Snapshot) {
-  const discs = typeof state.board === "string" ? [...state.board] : state.board;
-  if (discs.length !== 64) { showError("盤面データが不正です。"); return; }
-  const legal = new Set(state.legal);
+  if (state.board.length !== 64) { clearGame(); showError("盤面データが不正です。"); return; }
   const interactive = canMove(state);
-  const advisorScores = scoreMap(state);
-  updateCandidatePanel(interactive ? state : undefined, advisorScores);
-  cells.forEach((cell, index) => {
-    const move = cell.dataset.move!;
-    const disc = discs[index];
-    cell.replaceChildren();
-    if (disc === "B" || disc === "W") { const piece = document.createElement("span"); piece.className = `piece ${disc === "B" ? "black" : "white"}`; cell.append(piece); }
-    else if (legal.has(move)) {
-      const hint = document.createElement("span");
-      const score = advisorScores?.get(move)?.value;
-      hint.className = score === undefined ? "hint" : "hint-score";
-      hint.textContent = score === undefined ? "●" : signedScore(score);
-      cell.append(hint);
-    }
-    cell.classList.toggle("last", move === state.lastMove?.move);
-    cell.disabled = !interactive || !legal.has(move);
-    cell.setAttribute("aria-label", `${move}${disc === "B" ? " 黒" : disc === "W" ? " 白" : legal.has(move) ? ` 合法手${advisorScores?.has(move) ? ` Advisor ${signedScore(advisorScores.get(move)!.value)}` : ""}` : " 空き"}${move === state.lastMove?.move ? " 最後の着手" : ""}`);
-  });
+  const turn = normalizeColor(state.turn);
+  const strategic = turn !== null && state[turn].advisor?.id === "strategic";
+  const scores = interactive ? scoreMap(state) : null;
+  const strategicScores = strategic && scores ? strategicScoreDisplay(scores) : null;
+  renderBoard(state, interactive, strategic ? null : scores, strategicScores);
+  updateAdvisorLegend(strategicScores);
+  updateCandidatePanel(state, strategicScores);
   byId("black-count").textContent = String(state.counts.B);
   byId("white-count").textContent = String(state.counts.W);
   byId("game-opening").textContent = state.opening.kind === "xot"
@@ -270,9 +282,9 @@ function renderSnapshot(state: Snapshot) {
   byId("white-seat").textContent = seatLabel(state.white);
   for (const [color, side] of [["black", "B"], ["white", "W"]] as const) {
     byId(`${color}-thinking-time`).textContent = `${(state.thinkingTimeMs[side] / 1000).toFixed(1)} 秒`;
-    byId(`${color}-advisor-status`).textContent = state.advisor?.seat === side && state.advisor.pending ? "Advisor 思考中…" : "";
+    byId(`${color}-advisor-status`).textContent = !startingGame && !submittingMove && state.advisor?.seat === side && state.advisor.pending ? "Advisor 思考中…" : "";
   }
-  byId("advisor-error").textContent = state.advisor?.error ? `Advisor: ${state.advisor.error}` : "";
+  byId("advisor-error").textContent = !startingGame && !submittingMove && state.advisor?.error ? `Advisor: ${state.advisor.error}` : "";
   byId("last-move").textContent = state.lastMove ? `${colorLabel(state.lastMove.side)} ${state.lastMove.move}` : "—";
   byId("turn").textContent = state.result ? "対局終了" : `${colorLabel(state.turn)}の手番`;
   byId("activity").textContent = state.lastPass ? `${colorLabel(state.lastPass)}がパスしました。` : state.result ? "" : state.thinking ? `${colorLabel(state.turn)}が思考中…` : interactive ? "緑の候補を選んで着手してください。" : "相手の着手を待っています。";
@@ -281,9 +293,57 @@ function renderSnapshot(state: Snapshot) {
   showError(state.error ?? "");
 }
 
+function renderBoard(state: Snapshot, interactive: boolean,
+  scores: Map<string, AdvisorScore> | null = null, strategicScores: Map<string, StrategicDisplay> | null = null) {
+  const legal = new Set(state.legal);
+  cells.forEach((cell, index) => {
+    const move = cell.dataset.move!;
+    const disc = state.board[index];
+    const strategicScore = strategicScores?.get(move);
+    const legacyScore = scores?.get(move);
+    let description = "空き";
+    cell.replaceChildren();
+    if (disc === "B" || disc === "W") {
+      const piece = document.createElement("span");
+      piece.className = `piece ${disc === "B" ? "black" : "white"}`;
+      cell.append(piece);
+      description = colorLabel(disc);
+    } else if (legal.has(move)) {
+      const hint = document.createElement("span");
+      description = "合法手";
+      if (strategicScore) {
+        const unit = document.createElement("span");
+        unit.className = "hint-unit";
+        unit.textContent = strategicScore.unit;
+        hint.className = "hint-score strategic-score";
+        hint.append(unit, strategicScore.value);
+        description += ` Advisor ${strategicScore.label}`;
+      } else if (legacyScore) {
+        hint.className = "hint-score";
+        hint.textContent = signedScore(legacyScore.value);
+        description += ` Advisor ${hint.textContent}`;
+      } else {
+        hint.className = "hint";
+        hint.textContent = "●";
+      }
+      cell.append(hint);
+    }
+    cell.classList.toggle("last", move === state.lastMove?.move);
+    cell.disabled = !interactive || !legal.has(move);
+    cell.setAttribute("aria-label", `${move} ${description}${move === state.lastMove?.move ? " 最後の着手" : ""}`);
+  });
+}
+
+function clearAdvisorDisplay() {
+  if (snapshot) renderBoard(snapshot, false);
+  updateAdvisorLegend(null);
+  updateCandidatePanel();
+  for (const id of ["black-advisor-status", "white-advisor-status", "advisor-error"]) byId(id).textContent = "";
+}
+
 function clearGame() {
   snapshot = undefined;
-  updateCandidatePanel();
+  clearAdvisorDisplay();
   for (const cell of cells) {
     cell.replaceChildren();
     cell.classList.remove("last");
@@ -294,16 +354,15 @@ function clearGame() {
     byId(`${color}-count`).textContent = "2";
     byId(`${color}-thinking-time`).textContent = "0.0 秒";
     byId(`${color}-seat`).textContent = "—";
-    byId(`${color}-advisor-status`).textContent = "";
   }
   for (const id of ["game-opening", "last-move", "identities"]) byId(id).textContent = "—";
-  for (const id of ["activity", "result", "advisor-error"]) byId(id).textContent = "";
+  for (const id of ["activity", "result"]) byId(id).textContent = "";
   byId("turn").textContent = "対局を開始してください";
 }
 
 function canMove(state: Snapshot) {
   const turn = normalizeColor(state.turn);
-  return socket?.readyState === WebSocket.OPEN && !state.result && (!state.error || state.recoverable) && !state.thinking && turn !== null && state[turn]?.id === "human";
+  return socket?.readyState === WebSocket.OPEN && !startingGame && !submittingMove && !state.result && (!state.error || state.recoverable === true) && !state.thinking && turn !== null && state[turn]?.id === "human";
 }
 
 function seatLabel(seat: Seat) {
@@ -316,7 +375,7 @@ function seatLabel(seat: Seat) {
 
 function scoreMap(state: Snapshot): Map<string, AdvisorScore> | null {
   const advisor = state.advisor;
-  if (!advisor || advisor.pending || advisor.error || advisor.seat !== state.turn || !Array.isArray(advisor.scores)) return null;
+  if (!advisor || advisor.pending || advisor.error || !advisor.seat || normalizeColor(advisor.seat) !== normalizeColor(state.turn) || !Array.isArray(advisor.scores)) return null;
   if (advisor.scores.length !== state.legal.length) return null;
   const scores = new Map<string, AdvisorScore>();
   for (const entry of advisor.scores) {
@@ -326,13 +385,40 @@ function scoreMap(state: Snapshot): Map<string, AdvisorScore> | null {
   return scores;
 }
 
-function updateCandidatePanel(state?: Snapshot, scores: Map<string, AdvisorScore> | null = null) {
-  const turn = normalizeColor(state?.turn);
-  const strategic = state && turn && state[turn].advisor?.id === "strategic";
-  candidateScores = strategic && scores?.size && [...scores.values()].every((score) => score.observation) ? scores : null;
+function strategicScoreDisplay(scores: Map<string, AdvisorScore>): Map<string, StrategicDisplay> | null {
+  if (!scores.size) return null;
+  let bestHeuristic = -Infinity;
+  for (const score of scores.values()) {
+    if (typeof score.exact !== "boolean" || !Number.isInteger(score.value) || !score.observation) return null;
+    if (!score.exact) bestHeuristic = Math.max(bestHeuristic, score.value);
+  }
+  const display = new Map<string, StrategicDisplay>();
+  for (const [move, score] of scores) {
+    const value = score.exact
+      ? (score.value > 0 ? `+${score.value}` : String(score.value))
+      : String(score.value - bestHeuristic);
+    const unit = score.exact ? "石" : "差";
+    const label = score.exact ? `完全読みの石差 ${value}石` : `探索候補内の最高評価との差 ${value} 評価点`;
+    display.set(move, { value, unit, label, observation: score.observation! });
+  }
+  return display;
+}
+
+function updateAdvisorLegend(scores: Map<string, StrategicDisplay> | null) {
+  const units = new Set(Array.from(scores?.values() ?? [], (score) => score.unit));
+  byId("advisor-legend").hidden = units.size === 0;
+  byId("heuristic-legend").hidden = !units.has("差");
+  byId("exact-legend").hidden = !units.has("石");
+}
+
+function updateCandidatePanel(state?: Snapshot, scores: Map<string, StrategicDisplay> | null = null) {
+  candidateScores = scores;
   const position = state && candidateScores ? `${state.sessionId}:${state.revision}:${state.turn}` : undefined;
   byId("candidate-panel").hidden = position === undefined;
-  if (candidatePosition === position) return;
+  if (candidatePosition === position) {
+    if (inspectedMove) inspectCandidate(inspectedMove);
+    return;
+  }
 
   candidatePosition = position;
   const buttons = byId("candidate-buttons");
@@ -350,14 +436,16 @@ function updateCandidatePanel(state?: Snapshot, scores: Map<string, AdvisorScore
 }
 
 function inspectCandidate(move?: string) {
-  const observation = move ? candidateScores?.get(move)?.observation : undefined;
-  if (move && !observation) return;
-  if (move && move === inspectedMove) return;
+  const score = move ? candidateScores?.get(move) : undefined;
+  if (move && !score) return;
+  const observation = score?.observation;
   inspectedMove = move;
   for (const button of byId("candidate-buttons").querySelectorAll("button")) {
     button.setAttribute("aria-pressed", String(button.dataset.move === move));
   }
-  byId("candidate-coordinate").textContent = observation ? `${move} に打った直後` : "解説を読む候補手を選んでください。";
+  byId("candidate-coordinate").textContent = score ? `${move} の解説` : candidateScores ? "解説を読む候補手を選んでください。" : "";
+  byId("candidate-search").textContent = score ? `探索結果 — ${score.label}` : "";
+  byId("candidate-observation-heading").textContent = observation ? "着手直後の観測" : "";
   byId("candidate-observations").hidden = !observation;
   const next = observation?.next;
   const outcome = next === "opponent_pass" ? "（相手はパス）" : next === "game_over" ? "（終局）" : "";

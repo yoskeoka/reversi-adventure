@@ -80,11 +80,12 @@ N/A
    X 打ち好き・辺重視は、重みへのバイアスと、同程度の候補から好みで選ぶ方式を
    比較する。同じ強さ帯に収まることと、機会あたりの X 打ち率・辺着手率が増える
    ことを独立対局で確認する。
-6. [0063](0063-strategic-advisor-score-display.md) で 0062 の診断を受けた
-   Strategic Advisor の表示を具体化する。ヒューリスティック候補には同じ局面の
-   ヒューリスティック候補内の最高評価との差を、完全読み済みの候補には
-   winner-empty-v1 の石差を表示する。予測石差は独立データで校正できる場合の
-   後続候補とする。0063 の実装完了時にこの項目へ仕様と検証結果の参照を残す。
+6. 完了（0063）。Strategic Advisor の盤面・凡例・候補手解説・読み上げ名に
+   [評価差と完全読みの石差の表示仕様](../../specs/reversi-ai-local-playground.md#wire-contract)
+   を反映した。[0062 の固定入力](../../references/strategic-advisor-score-diagnostics.md)
+   を使い、終盤での評価差と石差の切り替え、混在局面での両尺度の表示を確認した。
+   手順と結果は 0063 の実装 PR の Verification に記録した。予測石差は
+   独立データで校正できる場合の後続候補とする。
 
 採用する特徴・探索予算・勝率帯は後続の詳細計画でレビューする。
 講座の起点は [Othello! JAPAN](https://www.othello.org/lesson/lesson/) と
