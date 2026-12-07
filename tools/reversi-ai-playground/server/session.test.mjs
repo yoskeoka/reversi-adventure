@@ -512,11 +512,15 @@ test('Human waiting and completed Advisor analysis are excluded from thinking to
     clock += 100;
     return JSON.stringify({ schema_version: 2, score_contract: 'winner-empty-v1', position_id: `${session.sessionId}:0:advisor`, board: session.board,
       side: 'B', config_id: session.advisorConfigIds.B, outcome: 'move', completed_depth: 2, exact: false,
-      scores: legalMoves(session.board, 'B').map(move => ({ move, value: 0, completed_depth: 2, exact: false })) });
+      scores: legalMoves(session.board, 'B').map(move => ({
+        move, value: 0, completed_depth: 2, exact: false, observation: startingObservation
+      })) });
   }, close() {} };
   session.beginAdvisor();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(session.advisor.pending, false);
+  assert.equal(session.advisor.error, null);
+  assert.equal(session.advisor.scores.length, 4);
   clock += 1000;
   await session.humanMove({ sessionId: session.sessionId, revision: 0, move: 'd3' });
   assert.deepEqual(session.snapshot().thinkingTimeMs, { B: 0, W: 0 });
