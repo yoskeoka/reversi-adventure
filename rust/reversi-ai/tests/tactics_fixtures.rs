@@ -260,8 +260,15 @@ fn check(state: State, last: Option<Placement>, expect: &Value, transform: Trans
         assert_eq!(observed_corners, legal & CORNERS);
         observation
     });
+    let expectations = expect
+        .as_object()
+        .expect("expected checks must be an object");
+    assert!(
+        !expectations.is_empty(),
+        "expected checks must not be empty"
+    );
     let mut replies_checked = 0;
-    for (key, value) in expect.as_object().unwrap() {
+    for (key, value) in expectations {
         match key.as_str() {
             "board" => assert_eq!(board, expected_board(value, transform)),
             "to_move" => assert_eq!(side, transform.color(color(value.as_str().unwrap()))),
@@ -312,6 +319,7 @@ fn check(state: State, last: Option<Placement>, expect: &Value, transform: Trans
             }
             "edges" => {
                 for edge in value.as_array().unwrap() {
+                    // Transform each square in fixture order, including for reflected edges.
                     let cells: String = edge_positions(edge["edge"].as_str().unwrap())
                         .map(|pos| color_code(board.get(transform.position(pos))))
                         .collect();
@@ -386,7 +394,7 @@ fn tactics_fixtures_replay_with_symmetry_and_color_exchange() {
     .unwrap();
     assert_eq!(data["schema"], 1);
     let cases = data["positions"].as_array().unwrap();
-    assert!(!cases.is_empty());
+    assert!(cases.len() >= 18, "tactics catalog lost positions");
     let mut ids = HashSet::new();
     let mut total_branches = 0;
     let mut total_replies = 0;
@@ -428,8 +436,9 @@ fn tactics_fixtures_replay_with_symmetry_and_color_exchange() {
                             assert!(!branch["reason"].as_str().unwrap().is_empty());
                             let moves = branch["moves"].as_array().unwrap();
                             assert!(moves.iter().filter(|value| *value != "pass").count() <= 4);
+                            let expect = branch.get("expect").expect("branch must specify checks");
                             let (child, last) = replay(state, &branch["moves"], transform);
-                            reply_count += check(child, last, &branch["expect"], transform);
+                            reply_count += check(child, last, expect, transform);
                         }
                     }
                 }
@@ -441,6 +450,11 @@ fn tactics_fixtures_replay_with_symmetry_and_color_exchange() {
         total_branches += branches_count;
         total_replies += reply_count;
     }
+    assert!(total_branches >= 46, "tactics catalog lost branches");
+    assert!(
+        total_replies >= 23 * 16,
+        "tactics catalog lost reply coverage"
+    );
     println!(
         "Verified {} positions and {total_branches} branches across 16 transforms, \
          with {} original replies ({total_replies} transformed replies).",
