@@ -67,7 +67,7 @@ CLI の producer commit が分かる場合は `--cli-source-commit` に渡す。
 `games/` には検証済みの局が順番に保存される。`run` を同じ出力先に再実行すると
 保存局を検証して続きから実行する。入力を変更して比較するときは出力先を新しくする。
 `run` の進捗は stderr、最終結果は stdout および `report.json` から読める。
-`verify` はエンジンを起動せず全局を再生し、結果と集計を照合する。
+`verify` は出力先のロックを取得し、エンジンを起動せず全局の再生結果と集計を照合する。
 
 集計は比較・相手・開始種別・分割ごとに黒、白、全体の勝分敗、勝率、得点率、
 完了局数、独立開始局面数を示す。独立開始局面が 2 件以上の場合は 10,000 回の
@@ -102,7 +102,8 @@ CLI の producer commit が分かる場合は `--cli-source-commit` に渡す。
 
 試験は実装コミット前の worktree で行った。manifest の producer commit は
 基点 `3bd13e0cc54bb751b4a02c43e0e31b4c2b7e7f20` で、実行ソースと
-リリース CLI は manifest 内の SHA-256 で識別する。
+リリース CLI は manifest 内の SHA-256 で識別する。PR レビューで検証時の
+出力先ロックを追加し、保存済みの 64 局と集計を再検証した。
 
 - manifest digest `f6e7de213789efb038d3fbfe88c21570f67497028512f95fd6be57adf6c4d35a`
 - report digest `e31d8b44f8589088b8c36159cc5f5691df0afc4d375fa5765fc825b12694f83e`

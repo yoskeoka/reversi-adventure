@@ -369,14 +369,15 @@ def make_report(manifest: dict, records: dict, evidence: object) -> dict:
 
 
 def verify_output(output: Path) -> dict:
-    manifest = benchmark.read_canonical(output / "manifest.json")
-    validate_manifest(manifest)
-    records = read_games(output, manifest)
-    require(len(records) == len(manifest["games"]), "incomplete league")
-    saved = benchmark.read_canonical(output / "report.json")
-    result = make_report(manifest, records, saved["regret_evidence"])
-    require(saved == result, "report digest or replayed statistics mismatch")
-    return result
+    with benchmark.exclusive_lock(output):
+        manifest = benchmark.read_canonical(output / "manifest.json")
+        validate_manifest(manifest)
+        records = read_games(output, manifest)
+        require(len(records) == len(manifest["games"]), "incomplete league")
+        saved = benchmark.read_canonical(output / "report.json")
+        result = make_report(manifest, records, saved["regret_evidence"])
+        require(saved == result, "report digest or replayed statistics mismatch")
+        return result
 
 
 def run(args: argparse.Namespace) -> dict:

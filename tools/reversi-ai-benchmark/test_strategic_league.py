@@ -152,13 +152,15 @@ class LeagueTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "profile input changed"):
             league.verify_runtime(manifest)
 
-    def test_other_process_cannot_run_while_locked(self):
+    def test_other_process_cannot_run_or_verify_while_locked(self):
         self.prepare()
         with league.benchmark.exclusive_lock(self.args.output):
-            child = subprocess.run([sys.executable, league.__file__, "run", "--output", str(self.args.output)],
-                                   capture_output=True, text=True, timeout=5)
-        self.assertEqual(child.returncode, 1)
-        self.assertIn("already locked", child.stderr)
+            for action in ("run", "verify"):
+                with self.subTest(action=action):
+                    child = subprocess.run([sys.executable, league.__file__, action, "--output", str(self.args.output)],
+                                           capture_output=True, text=True, timeout=5)
+                    self.assertEqual(child.returncode, 1)
+                    self.assertIn("already locked", child.stderr)
 
     def test_elapsed_format(self):
         stderr = io.StringIO()
