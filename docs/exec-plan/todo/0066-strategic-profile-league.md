@@ -25,6 +25,8 @@
 - 全 60 行が `(100,20,10,5,15,1)` の基準プロファイルを同梱する。Rust の共有評価器と CLI の `--strategic-profile PATH` で明示選択する。指定なしの Strategic、既存 CLI 引数・Advisor 出力と、基準表による因子・評価・探索結果の互換性を確認する。不明な版、欠落・重複行、未知の特徴、非整数、範囲外、他評価器との組み合わせを起動前に拒否する。係数は −10,000〜10,000 とする。項の最大絶対値を用いて、隅項の除算前の積、合計、探索の符号反転と探索窓操作が `i32` の境界内に収まることを仕様に記録する。
 - manifest にファイル SHA-256 と版・行順・全係数を含む正規化 identity を保存する。重みが異なるプロファイルのヒューリスティック TT と Advisor の設定 ID を分ける。同じ評価意味を持つ基準表と既定値は既存の fingerprint を共有できる。終局・完全読みには重みを適用しない。
 
+固定ノード比較に使う CLI の `--node-limit-only N` は正整数を受け取り、既存の `SearchBudget::with_node_limit_only` を選ぶ。既定の 30 秒制限を付けず、`--time-limit-ms`、`--node-limit`、`--unbounded-search` との併用をエラーにする。既存の `--node-limit` は時間制限との併用を維持する。各席の manifest に予算方式（`nodes-only`、`wall-clock`、`oracle-profile`）と実効値・外部ウォッチドッグを記録し、起動引数と照合する。
+
 ### 対戦表と開始局面
 
 | 比較 | 対戦表と条件 |
@@ -59,13 +61,13 @@ progress strategic-league stage=games game=<id> opponent=<id> opening=<standard|
 ## 変更マップと実施順
 
 1. **仕様を先に確定**。(MODIFY) `docs/specs/reversi-ai.md` にプロファイル、対戦表・再開・集計・進捗の観測可能な契約を追加。(MODIFY) `docs/design-decisions/2026-03-02-reversi-ai-design.md` の Strategic 記述を現行の特徴と採択したプロファイル表現に合わせる。
-2. **評価器と CLI**。(NEW) `rust/reversi-ai/src/eval/strategic_profile.rs` と `models/strategic/baseline-v1.json`。(MODIFY) `rust/reversi-ai/src/eval/{mod,strategic}.rs` と `rust/reversi-ai/src/bin/reversi-ai-cli.rs` の読み込み・探索設定・テスト。組み込み既定と JSON の一致を照合する。
+2. **評価器と CLI**。(NEW) `rust/reversi-ai/src/eval/strategic_profile.rs` と `models/strategic/baseline-v1.json`。(MODIFY) `rust/reversi-ai/src/eval/{mod,strategic}.rs` と `rust/reversi-ai/src/bin/reversi-ai-cli.rs` の読み込み・ノード専用の探索予算・テスト。組み込み既定と JSON の一致を照合する。
 3. **対局と検証**。(NEW) `tools/reversi-ai-benchmark/strategic_league.py`、`test_strategic_league.py`、短い固定入力と操作手順の `docs/references/strategic-profile-league.md`。席・局面の再利用と集計・再開の実装は仕様確定後に並行できる。実 CLI と結ぶ通し試験は 2 と 3 の両方に依存する。外部 Oracle は既存の Python アダプター経由で使う。
 4. **検証と引き継ぎ**。(MODIFY) 親 0008 の項目 3 に操作手順と試験結果をリンクし、項目 4・5 の検討に渡す。(DELETE) 検証済みの本計画を実装 PR から履歴で取得できるようにする。
 
 ## 検証
 
-- `cargo test -p reversi-ai`、`cargo fmt --all --check`、`make rust-clippy-local CLIPPY_PACKAGES=reversi-ai CLIPPY_ALL_TARGETS=1`。初期局面、20/21 手目、50/51 石、60 手目、パス、両色と exact の固定局面で基準表と既定の因子・スコア・候補手を比較する。指定行を一つ変えたときの局所性、整数境界、破損入力、別プロファイルで TT が混入しないことを確認する。
+- `cargo test -p reversi-ai`、`cargo fmt --all --check`、`make rust-clippy-local CLIPPY_PACKAGES=reversi-ai CLIPPY_ALL_TARGETS=1`。初期局面、20/21 手目、50/51 石、60 手目、パス、両色と exact の固定局面で基準表と既定の因子・スコア・候補手を比較する。CLI のノード専用予算に時間制限が付かず、競合する引数と 0 を拒否すること、既存の時間併用予算が維持されることを確認する。指定行を一つ変えたときの局所性、整数境界、破損入力、別プロファイルで TT が混入しないことを確認する。
 - `python3 -m unittest discover -s tools/reversi-ai-benchmark -p 'test_*.py'`。同じ対戦表の再生成、黒白交換、対称重複、採用済みモデルの検証、引き分け、パス、空きあり終局、集計と区間、既存計測の回帰を確認する。1 局保存後に中断して再開し、完了局のバイト列と集計を連続実行と照合する。実測時間は決定的な比較から除く。破損棋譜・設定変更・片側欠落・違法手・GTP 失敗の拒否と、別プロセスから同時再開できないことを確認する。
 - リリース CLI と採用済み Trained、検証済み Oracle で短い通し試験を実施する。標準 1 ペア、調整用 XOT 1 ペア、判定用 XOT 2 ペアを各対象セルで再生する。浅い固定探索（プロジェクト共通 depth 2、exact 4、1手 10,000 ノード上限。Oracle は smoke 専用の depth 1 と 2、exact 4）で席の違いと 2 種の比較経路を検証する。実用設定のプロジェクト席は Playground の 10 秒を上限として用い、浅い設定で実行する。この対戦表は比較対象 3 × 4 ペアと 5 × 4 ペアの計 64 局。CLI と Oracle のプロセス応答は各手 15 秒で打ち切る。各ペアの席割当・完了局数・独立局面数・regret 照合結果・再現コマンドを実装 PR に記録する。既存 Oracle の本測定プロファイルは manifest と実引数を照合する。長時間の強さ測定はこの試験の完了条件に含めない。
 
