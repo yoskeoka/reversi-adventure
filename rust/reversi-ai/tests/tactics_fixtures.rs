@@ -3,7 +3,7 @@ use reversi_engine::board::Board;
 use reversi_engine::moves::{flipped_pieces, legal_moves, make_move_with_flips};
 use reversi_engine::types::{Color, Position};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const COLORS: [Color; 2] = [Color::Black, Color::White];
 const CORNERS: u64 = 0x8100_0000_0000_0081;
@@ -188,19 +188,31 @@ impl State {
     }
 }
 
-fn replay(mut state: State, moves: &Value, transform: Transform) -> (State, Option<Placement>) {
-    let mut last = None;
-    for placement in moves.as_array().unwrap() {
-        if placement.as_str().unwrap() == "pass" {
-            state = state.pass();
-            last = None;
-        } else {
-            let (child, position) = state.place(transform.position(square(placement)));
-            state = child;
-            last = Some(position);
-        }
-    }
-    (state, last)
+fn replay_steps(
+    state: State,
+    moves: &Value,
+    transform: Transform,
+) -> impl Iterator<Item = (State, Option<Placement>)> + '_ {
+    moves
+        .as_array()
+        .unwrap()
+        .iter()
+        .scan(state, move |state, step| {
+            let (child, placement) = if step.as_str().unwrap() == "pass" {
+                (state.pass(), None)
+            } else {
+                let (child, placement) = state.place(transform.position(square(step)));
+                (child, Some(placement))
+            };
+            *state = child;
+            Some((child, placement))
+        })
+}
+
+fn replay(state: State, moves: &Value, transform: Transform) -> (State, Option<Placement>) {
+    replay_steps(state, moves, transform)
+        .last()
+        .unwrap_or((state, None))
 }
 
 fn edge_positions(edge: &str) -> impl Iterator<Item = Position> + '_ {
@@ -231,7 +243,178 @@ fn expected_board(value: &Value, transform: Transform) -> Board {
     transform.board(Board::from_string(&value.as_str().unwrap().replace('/', "\n")).unwrap())
 }
 
-fn check(state: State, last: Option<Placement>, expect: &Value, transform: Transform) -> u32 {
+fn orthogonal_neighbors(pos: Position) -> impl Iterator<Item = Position> {
+    [(0, -1), (0, 1), (-1, 0), (1, 0)]
+        .into_iter()
+        .filter_map(move |(dr, dc)| {
+            let row = pos.row as i8 + dr;
+            let col = pos.col as i8 + dc;
+            ((0..8).contains(&row) && (0..8).contains(&col))
+                .then(|| Position::new(row as u8, col as u8))
+        })
+}
+
+fn empty_regions(board: Board) -> HashSet<u64> {
+    let mut remaining = board.empty_cells();
+    let mut regions = HashSet::new();
+    while let Some(seed) = positions(remaining).next() {
+        let mut region = seed.bit_mask();
+        let mut pending = vec![seed];
+        remaining &= !region;
+        while let Some(pos) = pending.pop() {
+            for next in orthogonal_neighbors(pos) {
+                let bit = next.bit_mask();
+                if remaining & bit != 0 {
+                    remaining &= !bit;
+                    region |= bit;
+                    pending.push(next);
+                }
+            }
+        }
+        regions.insert(region);
+    }
+    regions
+}
+
+fn check_regions(board: Board, regions: &Value, transform: Transform) {
+    let mut actual = empty_regions(board);
+    let black = legal_moves(&board, transform.color(Color::Black));
+    let white = legal_moves(&board, transform.color(Color::White));
+    for region in regions.as_array().unwrap() {
+        let squares = transform.squares(&region["squares"]);
+        assert!(actual.remove(&squares), "unexpected region {region}");
+        assert_eq!(black & squares, transform.squares(&region["black"]));
+        assert_eq!(white & squares, transform.squares(&region["white"]));
+        let parity = if squares.count_ones().is_multiple_of(2) {
+            "even"
+        } else {
+            "odd"
+        };
+        assert_eq!(region["parity"], parity);
+    }
+    assert!(actual.is_empty(), "unlisted regions: {actual:?}");
+}
+
+fn is_terminal(board: Board) -> bool {
+    COLORS.iter().all(|&side| legal_moves(&board, side) == 0)
+}
+
+fn reserve_access(board: Board, owner: Color, target: Position) -> &'static str {
+    let bit = target.bit_mask();
+    match (
+        legal_moves(&board, owner) & bit != 0,
+        legal_moves(&board, owner.opponent()) & bit != 0,
+    ) {
+        (true, false) => "exclusive",
+        (true, true) => "shared",
+        (false, _) => "unavailable",
+    }
+}
+
+fn check_reserve(state: State, expected: &Value, transform: Transform) -> u32 {
+    let mut replies_checked = 0;
+    for case in expected.as_array().unwrap() {
+        let target = transform.position(square(&case["square"]));
+        assert_eq!(reserve_access(state.board, state.side, target), "exclusive");
+        let moves = case["moves"].as_array().unwrap();
+        assert_eq!(moves.len(), 1);
+        let alternative = transform.position(square(&moves[0]));
+        assert_ne!(alternative, target);
+        let (child, _) = state.place(alternative);
+        let access = reserve_access(child.board, state.side, target);
+        assert_eq!(case["immediate"], access);
+
+        let mut replies = HashMap::new();
+        for reply in positions(legal_moves(&child.board, child.side)) {
+            let (after, _) = child.place(reply);
+            let access = if is_terminal(after.board) {
+                "terminal"
+            } else {
+                reserve_access(after.board, state.side, target)
+            };
+            replies.insert(Some(reply), access);
+        }
+        if replies.is_empty() && !is_terminal(child.board) {
+            let after = child.pass();
+            replies.insert(None, reserve_access(after.board, after.side, target));
+        }
+        let preserved = access == "exclusive"
+            && !replies.is_empty()
+            && replies.values().all(|&access| access == "exclusive");
+        assert_eq!(case["preserved"], preserved);
+        for (reply, expected) in case["replies"].as_object().unwrap() {
+            let reply =
+                (reply != "pass").then(|| transform.position(square(&Value::from(reply.as_str()))));
+            assert_eq!(Some(expected.as_str().unwrap()), replies.remove(&reply));
+            replies_checked += 1;
+        }
+        assert!(replies.is_empty(), "unlisted reserve replies: {replies:?}");
+    }
+    replies_checked
+}
+
+fn full_width_score(state: State) -> i32 {
+    let legal = legal_moves(&state.board, state.side);
+    if legal != 0 {
+        return positions(legal)
+            .map(|pos| -full_width_score(state.place(pos).0))
+            .max()
+            .unwrap();
+    }
+    if !is_terminal(state.board) {
+        return -full_width_score(state.pass());
+    }
+    let difference =
+        state.board.count(state.side) as i32 - state.board.count(state.side.opponent()) as i32;
+    difference + difference.signum() * state.board.empty_cells().count_ones() as i32
+}
+
+fn check_exact(state: State, expected: &Value, transform: Transform) {
+    assert!(state.board.empty_cells().count_ones() <= 6);
+    let mut scores: HashMap<_, _> = positions(legal_moves(&state.board, state.side))
+        .map(|pos| (pos, -full_width_score(state.place(pos).0)))
+        .collect();
+    let best = *scores
+        .values()
+        .max()
+        .expect("exact fixture must have a candidate");
+    let best_moves = scores
+        .iter()
+        .filter(|&(_, &score)| score == best)
+        .fold(0, |mask, (pos, _)| mask | pos.bit_mask());
+    assert_eq!(best_moves, transform.squares(&expected["best"]));
+    for (pos, score) in expected["scores"].as_object().unwrap() {
+        let pos = transform.position(square(&Value::from(pos.as_str())));
+        assert_eq!(
+            scores.remove(&pos).map(i64::from),
+            Some(score.as_i64().unwrap()),
+            "{pos:?}"
+        );
+    }
+    assert!(scores.is_empty(), "unlisted exact candidates: {scores:?}");
+}
+
+struct Line<'a> {
+    root: State,
+    placements: &'a [Placement],
+}
+
+fn expected_placement(value: &Value, transform: Transform) -> Option<(Position, Color)> {
+    (!value.is_null()).then(|| {
+        (
+            transform.position(square(&value["move"])),
+            transform.color(color(value["color"].as_str().unwrap())),
+        )
+    })
+}
+
+fn check(
+    state: State,
+    last: Option<Placement>,
+    expect: &Value,
+    transform: Transform,
+    line: Option<Line<'_>>,
+) -> u32 {
     let State { board, side } = state;
     let legal = legal_moves(&board, side);
     let other_legal = legal_moves(&board, side.opponent());
@@ -275,6 +458,67 @@ fn check(state: State, last: Option<Placement>, expect: &Value, transform: Trans
             "legal_moves" => assert_eq!(legal, transform.squares(value)),
             "illegal_moves" => assert_eq!(legal & transform.squares(value), 0),
             "other_legal_moves" => assert_eq!(other_legal, transform.squares(value)),
+            "regions" => check_regions(board, value, transform),
+            "reserve" => replies_checked += check_reserve(state, value, transform),
+            "exact" => check_exact(state, value, transform),
+            "region_closures" => {
+                let actual: Vec<_> = line
+                    .as_ref()
+                    .unwrap()
+                    .placements
+                    .iter()
+                    .filter(|placed| {
+                        orthogonal_neighbors(placed.pos)
+                            .all(|pos| placed.from.board.get(pos).is_some())
+                    })
+                    .map(|placed| Some((placed.pos, placed.from.side)))
+                    .collect();
+                let expected: Vec<_> = value
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| expected_placement(entry, transform))
+                    .collect();
+                assert_eq!(actual, expected);
+            }
+            "tracked_closures" => {
+                let line = line.as_ref().unwrap();
+                let mut regions = empty_regions(line.root.board);
+                for entry in value.as_array().unwrap() {
+                    let squares = transform.squares(&entry["squares"]);
+                    assert!(
+                        regions.remove(&squares),
+                        "unexpected tracked region {entry}"
+                    );
+                    let actual = if board.empty_cells() & squares == 0 {
+                        let placed = line
+                            .placements
+                            .iter()
+                            .rev()
+                            .find(|placed| placed.pos.bit_mask() & squares != 0)
+                            .expect("filled region must have a placement");
+                        Some((placed.pos, placed.from.side))
+                    } else {
+                        None
+                    };
+                    assert_eq!(actual, expected_placement(&entry["last"], transform));
+                }
+                assert!(regions.is_empty(), "unlisted tracked regions");
+            }
+            "final_move" => {
+                let actual = if is_terminal(board) {
+                    let placed = line
+                        .as_ref()
+                        .unwrap()
+                        .placements
+                        .last()
+                        .expect("terminal line must have a final placement");
+                    Some((placed.pos, placed.from.side))
+                } else {
+                    None
+                };
+                assert_eq!(actual, expected_placement(value, transform));
+            }
             "flips" => assert_eq!(last.unwrap().flips, transform.squares(value)),
             "openness" | "distinct_openness" => {
                 let last = last.unwrap();
@@ -394,7 +638,7 @@ fn tactics_fixtures_replay_with_symmetry_and_color_exchange() {
     .unwrap();
     assert_eq!(data["schema"], 1);
     let cases = data["positions"].as_array().unwrap();
-    assert!(cases.len() >= 18, "tactics catalog lost positions");
+    assert!(cases.len() >= 29, "tactics catalog lost positions");
     let mut ids = HashSet::new();
     let mut total_branches = 0;
     let mut total_replies = 0;
@@ -429,7 +673,7 @@ fn tactics_fixtures_replay_with_symmetry_and_color_exchange() {
                     assert_eq!(state.board, board, "{id}");
                     assert_eq!(state.side, side, "{id}");
                     if let Some(expect) = fixture.get("expect") {
-                        reply_count += check(state, last, expect, transform);
+                        reply_count += check(state, last, expect, transform, None);
                     }
                     if let Some(branches) = branches {
                         for branch in branches {
@@ -437,8 +681,21 @@ fn tactics_fixtures_replay_with_symmetry_and_color_exchange() {
                             let moves = branch["moves"].as_array().unwrap();
                             assert!(moves.iter().filter(|value| *value != "pass").count() <= 4);
                             let expect = branch.get("expect").expect("branch must specify checks");
-                            let (child, last) = replay(state, &branch["moves"], transform);
-                            reply_count += check(child, last, expect, transform);
+                            let mut placements = Vec::new();
+                            let (child, last) = replay_steps(state, &branch["moves"], transform)
+                                .inspect(|&(_, placed)| placements.extend(placed))
+                                .last()
+                                .unwrap_or((state, None));
+                            reply_count += check(
+                                child,
+                                last,
+                                expect,
+                                transform,
+                                Some(Line {
+                                    root: state,
+                                    placements: &placements,
+                                }),
+                            );
                         }
                     }
                 }
@@ -450,9 +707,9 @@ fn tactics_fixtures_replay_with_symmetry_and_color_exchange() {
         total_branches += branches_count;
         total_replies += reply_count;
     }
-    assert!(total_branches >= 46, "tactics catalog lost branches");
+    assert!(total_branches >= 73, "tactics catalog lost branches");
     assert!(
-        total_replies >= 23 * 16,
+        total_replies >= 42 * 16,
         "tactics catalog lost reply coverage"
     );
     println!(

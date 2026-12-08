@@ -62,6 +62,34 @@ handicapped Oracle acceptance remain separate. `strong-engine-hcap-v1` stays
 12/12/12 with exact16. Production regeneration/retraining, long Oracle solves,
 game-cache adoption, default20 and strength claims are not migration evidence.
 
+### Endgame observations in the tactics catalog
+
+Partition the empty squares by orthogonal adjacency. A diagonal contact alone
+leaves two components. Each component records its squares, parity by square
+count, and the intersection with each color's full-board legal moves. Recompute
+components and both legal sets after applying every placement and its flips.
+A placement may split a component, and a move elsewhere may change access.
+
+A reserve move is exclusive to a color while that color alone can legally play
+the square. To verify preservation after a specified alternative, check that
+the square is still exclusive immediately after the alternative and at the
+owner's next turn for every legal opponent reply, or after a forced opponent
+pass. A reply that ends the game fails the next-turn condition. A pass changes
+only the side to move and requires at least one legal move for the other color.
+
+Record the color and square of a placement that fills a current one-square
+component. For a region tracked from a specified earlier board, record its
+last placement when all its original squares have been filled, even if the
+region split. Record the game's final placement separately. A pass fills
+nothing. A terminal board may leave a tracked region unfilled.
+
+For catalog examples that compare move quality, record every legal candidate's
+full-width minimax value and all tied best candidates from the root side's
+perspective under `winner-empty-v1`. Expand legal placements and forced passes
+to termination for these references, using at most six root empties. Parity,
+exclusive access and region closure describe the board or a specified line.
+Move quality comes from the candidate values. The catalog is reference data.
+
 ### EvalFactors
 
 Score breakdown for human-readable explanation.
