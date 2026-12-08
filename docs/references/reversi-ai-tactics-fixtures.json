@@ -1,0 +1,990 @@
+{
+  "schema": 1,
+  "positions": [
+    {
+      "id": "m",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "開放度・フロンティア・潜在合法手の大小と、黒の実際の合法手数の比較。",
+      "transcript": ["e6", "f4", "g3", "f6", "f5", "e7", "d3", "f3", "d6"],
+      "to_move": "W",
+      "board": "......../......../...B.WB./...BBB../...BBW../...BWW../....W.../........",
+      "expect": {
+        "frontier": {"B": 7, "W": 5},
+        "potential": {"B": 13, "W": 17},
+        "legal_count": {"B": 9, "W": 7}
+      },
+      "branches": [
+        {
+          "moves": ["e3"],
+          "reason": "返石 e4・e5 はともに空きと接しない。着手石 e3 は空きに接し、白フロンティアには含まれる。白 c2 後と比べて白のフロンティアも黒の合法手も少ない。",
+          "expect": {
+            "to_move": "B",
+            "board": "......../......../...BWWB./...BWB../...BWW../...BWW../....W.../........",
+            "flips": ["e4", "e5"],
+            "openness": 0,
+            "distinct_openness": 0,
+            "frontier": {"B": 6, "W": 6},
+            "potential": {"B": 13, "W": 16},
+            "legal_count": {"B": 8, "W": 10},
+            "legal_moves": ["d2", "f2", "g2", "g5", "g6", "f7", "g7", "f8"]
+          }
+        },
+        {
+          "moves": ["c2"],
+          "reason": "開放度には返石それぞれの空きとの接触を足す。白 e3・c4 との比較の基準。",
+          "expect": {
+            "to_move": "B",
+            "board": "......../..W...../...W.WB./...BWB../...BBW../...BWW../....W.../........",
+            "flips": ["d3", "e4"],
+            "openness": 6,
+            "distinct_openness": 5,
+            "frontier": {"B": 5, "W": 8},
+            "potential": {"B": 21, "W": 14},
+            "legal_count": {"B": 10, "W": 7},
+            "legal_moves": ["d2", "f2", "g2", "e3", "g5", "g6", "f7", "g7", "e8", "f8"]
+          }
+        },
+        {
+          "moves": ["c4"],
+          "reason": "白 c2 後より開放度、白のフロンティア、黒の潜在合法手が少ないが、黒の実際の合法手は多い。",
+          "expect": {
+            "to_move": "B",
+            "board": "......../......../...B.WB./..WBBB../...WBW../...BWW../....W.../........",
+            "flips": ["d5"],
+            "openness": 2,
+            "distinct_openness": 2,
+            "frontier": {"B": 6, "W": 7},
+            "potential": {"B": 19, "W": 16},
+            "legal_count": {"B": 13, "W": 10},
+            "legal_moves": ["f2", "g2", "e3", "b4", "b5", "c5", "g5", "c6", "g6", "f7", "g7", "e8", "f8"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "initial-potential",
+      "source": "標準初期盤",
+      "reason": "黒の潜在合法手は 10、実際の合法手は 4。c3 は白 d4 に接する空きだが黒の挟める列がない。",
+      "transcript": [],
+      "to_move": "B",
+      "board": "......../......../......../...WB.../...BW.../......../......../........",
+      "expect": {
+        "potential": {"B": 10, "W": 10},
+        "legal_moves": ["d3", "c4", "f5", "e6"],
+        "potential_contains": {
+          "B": ["c3"]
+        },
+        "illegal_moves": ["c3"]
+      }
+    },
+    {
+      "id": "shared-potential",
+      "source": "標準初期盤から黒 d3",
+      "reason": "白の潜在 c4 は黒 d3・d4・d5 の 3 石と接する。同じ空きなので 1 マスと数える。",
+      "transcript": ["d3"],
+      "to_move": "W",
+      "board": "......../......../...B..../...BB.../...BW.../......../......../........",
+      "expect": {
+        "potential": {"B": 5, "W": 13},
+        "legal_moves": ["c3", "e3", "c5"],
+        "potential_contains": {
+          "W": ["c4"]
+        },
+        "illegal_moves": ["c4"]
+      }
+    },
+    {
+      "id": "openness-pass",
+      "source": "rust/reversi-ai/src/explain.rs の candidate_openness_counts_each_flipped_neighbor_without_wrapping",
+      "reason": "返石ごとの開放度で隣接空きの重複を許す合成盤。",
+      "to_move": "W",
+      "board": "WWWWWWW./WWWWWW../WWWWW.../BWWWB.../BWWBBB../B......./......../........",
+      "branches": [
+        {
+          "moves": ["a7"],
+          "reason": "返石 a4 に接する空きはない。a5 は空き b6、a6 は空き b6・b7 に接する。隣接は計 3 組、空きは 2 マス。黒の合法手はゼロで白は打てる。",
+          "expect": {
+            "to_move": "B",
+            "board": "WWWWWWW./WWWWWW../WWWWW.../WWWWB.../WWWBBB../W......./W......./........",
+            "flips": ["a4", "a5", "a6"],
+            "openness": 3,
+            "distinct_openness": 2,
+            "legal_moves": [],
+            "other_legal_moves": ["f4", "g5", "d6", "e6", "f6", "g6"],
+            "frontier": {"B": 4, "W": 10}
+          }
+        },
+        {
+          "moves": ["a7", "pass"],
+          "reason": "黒がパスすると盤は変わらず白番になる。",
+          "expect": {
+            "to_move": "W",
+            "board": "WWWWWWW./WWWWWW../WWWWW.../WWWWB.../WWWBBB../W......./W......./........",
+            "legal_moves": ["f4", "g5", "d6", "e6", "f6", "g6"],
+            "other_legal_moves": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "x-immediate",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "a1 に対する b2 の X 打ちと相手の即時隅応手。",
+      "transcript": ["d3", "c3", "c4", "e3"],
+      "to_move": "B",
+      "board": "......../......../..WWW.../..BBW.../...BW.../......../......../........",
+      "branches": [
+        {
+          "moves": ["b2"],
+          "reason": "白は a1 から b2・c3・d4 の黒石を白 e5 とで挟める。",
+          "expect": {
+            "to_move": "W",
+            "board": "......../.B....../..BWW.../..BBW.../...BW.../......../......../........",
+            "flips": ["c3"],
+            "legal_moves": ["a1", "b3", "b4", "b5", "c5", "c6", "d6"],
+            "corner_replies": ["a1"],
+            "new_corner_replies": ["a1"],
+            "near_corner": {
+              "corner": "a1",
+              "type": "X"
+            }
+          }
+        },
+        {
+          "moves": ["b2", "a1"],
+          "reason": "相手が空き隅 a1 を取る枝。",
+          "expect": {
+            "to_move": "B",
+            "board": "W......./.W....../..WWW.../..BWW.../...BW.../......../......../........",
+            "flips": ["b2", "c3", "d4"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "x-no-corner",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "a1 に対する b2 の X 打ちと相手の即時隅応手。",
+      "transcript": ["d3", "c3", "b3"],
+      "to_move": "W",
+      "board": "......../......../.BBB..../...WB.../...BW.../......../......../........",
+      "branches": [
+        {
+          "moves": ["b2"],
+          "reason": "黒 a1 の斜めには b2 から白石の列があるが、f6 が空き。縦横の b1・a2 も空きなので打てない。",
+          "expect": {
+            "to_move": "B",
+            "board": "......../.W....../.BWB..../...WB.../...BW.../......../......../........",
+            "flips": ["c3"],
+            "legal_moves": ["b1", "c4", "f5", "e6"],
+            "corner_replies": [],
+            "new_corner_replies": [],
+            "near_corner": {
+              "corner": "a1",
+              "type": "X"
+            }
+          }
+        },
+        {
+          "moves": ["b2", "c4", "a3"],
+          "reason": "白 b2 の直後は黒 a1 が非合法。黒 c4 と白 a3 を経た次の黒番には a1 が合法。",
+          "expect": {
+            "to_move": "B",
+            "board": "......../.W....../WWWB..../..BBB.../...BW.../......../......../........",
+            "flips": ["b3"],
+            "corner_replies": ["a1"],
+            "new_corner_replies": []
+          }
+        },
+        {
+          "moves": ["b2", "c4", "a3", "a1"],
+          "reason": "黒は 4 着手目に a1 を取れる。",
+          "expect": {
+            "to_move": "W",
+            "board": "B......./.B....../WWBB..../..BBB.../...BW.../......../......../........",
+            "flips": ["b2", "c3"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "c-immediate",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "a1 に対する b1 の C 打ちと相手の即時隅応手。",
+      "transcript": ["d3", "c3", "b3", "b2"],
+      "to_move": "B",
+      "board": "......../.W....../.BWB..../...WB.../...BW.../......../......../........",
+      "branches": [
+        {
+          "moves": ["b1"],
+          "reason": "黒 b1 が b2 を黒に返すため、白は a1 から斜めの黒 b2 を白 c3 とで挟める。",
+          "expect": {
+            "to_move": "W",
+            "board": ".B....../.B....../.BWB..../...WB.../...BW.../......../......../........",
+            "flips": ["b2"],
+            "legal_moves": ["a1", "d2", "a3", "e3", "f4", "c5", "d6"],
+            "corner_replies": ["a1"],
+            "new_corner_replies": ["a1"],
+            "near_corner": {
+              "corner": "a1",
+              "type": "C"
+            }
+          }
+        },
+        {
+          "moves": ["b1", "a1"],
+          "reason": "相手が空き隅 a1 を取る枝。",
+          "expect": {
+            "to_move": "B",
+            "board": "WB....../.W....../.BWB..../...WB.../...BW.../......../......../........",
+            "flips": ["b2"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "c-no-corner",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "h1 に対する g1 の C 打ちと相手の即時隅応手。",
+      "transcript": ["c4", "e3", "f2", "c3", "c2"],
+      "to_move": "W",
+      "board": "......../..B..B../..B.B.../..BWW.../...BW.../......../......../........",
+      "branches": [
+        {
+          "moves": ["g1"],
+          "reason": "黒 h1 の左の g1 は白だが、その次の f1 は空き。下の h2 と斜めの g2 も空きなので打てない。",
+          "expect": {
+            "to_move": "B",
+            "board": "......W./..B..W../..B.W.../..BWW.../...BW.../......../......../........",
+            "flips": ["f2", "e3"],
+            "legal_moves": ["d3", "f3", "f4", "f5", "f6"],
+            "corner_replies": [],
+            "new_corner_replies": [],
+            "near_corner": {
+              "corner": "h1",
+              "type": "C"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "c-delayed",
+      "source": "計画 0064 の局面 M から派生した自前棋譜",
+      "reason": "C 打ち直後に取れなかった隅へ、局所での着手を重ねると入れる自前の枝。",
+      "transcript": ["e6", "f4", "g3", "f6", "f5", "e7", "d3", "f3", "d6", "c5", "e8"],
+      "to_move": "W",
+      "board": "......../......../...B.WB./...BBB../..WWBW../...WBW../....B.../....B...",
+      "branches": [
+        {
+          "moves": ["h2"],
+          "reason": "白 h2 は空き隅 h1 の C。黒 h1 は直後には打てない。",
+          "expect": {
+            "to_move": "B",
+            "board": "......../.......W/...B.WW./...BBW../..WWWW../...WBW../....B.../....B...",
+            "flips": ["g3", "f4", "e5"],
+            "corner_replies": [],
+            "new_corner_replies": [],
+            "near_corner": {
+              "corner": "h1",
+              "type": "C"
+            },
+            "illegal_moves": ["h1"]
+          }
+        },
+        {
+          "moves": ["h2", "g2"],
+          "reason": "黒が g2 に打った後も、黒の h1 は打てない。",
+          "expect": {
+            "to_move": "W",
+            "board": "......../......BW/...B.BW./...BBW../..WWWW../...WBW../....B.../....B...",
+            "flips": ["f3"],
+            "other_legal_moves": ["h3", "b4", "c4", "g4", "g5", "b6", "c6", "g6", "d7", "f7", "g7"]
+          }
+        },
+        {
+          "moves": ["h2", "g2", "g1"],
+          "reason": "白 g1 が g2 を白に返す。これで黒は h1 から白 g2 を黒 f3 とで挟める。",
+          "expect": {
+            "to_move": "B",
+            "board": "......W./......WW/...B.BW./...BBW../..WWWW../...WBW../....B.../....B...",
+            "flips": ["g2"],
+            "corner_replies": ["h1"],
+            "new_corner_replies": ["h1"],
+            "near_corner": {
+              "corner": "h1",
+              "type": "C"
+            }
+          }
+        },
+        {
+          "moves": ["h2", "g2", "g1", "h1"],
+          "reason": "黒は h1 へ 4 着手目に入れる。",
+          "expect": {
+            "to_move": "W",
+            "board": "......WB/......BW/...B.BW./...BBW../..WWWW../...WBW../....B.../....B...",
+            "flips": ["g2"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "block-a",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "局面 A は白 36 手目 c7。左辺の白ブロックと下辺の並びは局面 B と同じ。",
+      "transcript": [
+        "e6", "d6", "c4", "f4", "d7", "c5", "c6", "c3", "c2", "b5", "g3", "b4", "d3", "g4", "a5", "b6",
+        "h4", "e3", "e2", "c1", "d2", "a6", "b1", "g5", "b3", "e7", "a4", "h2", "f7", "e1", "f1", "d8",
+        "c8", "a3", "f6", "c7"
+      ],
+      "to_move": "B",
+      "board": ".BW.WB../..BWB..W/WWWWW.W./WWBWWWBB/WBWBW.B./WWWWBB../..WBBB../..BW....",
+      "expect": {
+        "edges": [
+          {
+            "edge": "left",
+            "cells": "..WWWW..",
+            "label": "block",
+            "color": "W"
+          },
+          {
+            "edge": "bottom",
+            "cells": "..BW...."
+          }
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["b7"],
+          "reason": "黒 b7 は a8 の X。白は a8 に応手できる。",
+          "expect": {
+            "to_move": "W",
+            "board": ".BW.WB../..BWB..W/WWWWW.W./WWBWWWBB/WBWBW.B./WBBWBB../.BBBBB../..BW....",
+            "flips": ["b6", "c6", "c7"],
+            "legal_moves": ["a1", "d1", "g1", "b2", "f2", "g6", "h6", "a7", "g7", "a8", "b8", "e8", "f8", "g8"],
+            "corner_replies": ["a1", "a8"],
+            "new_corner_replies": ["a8"],
+            "near_corner": {
+              "corner": "a8",
+              "type": "X"
+            }
+          }
+        },
+        {
+          "moves": ["b7", "a8"],
+          "reason": "左辺は B と同じ。7 行目が .WBBBB.. で、黒 a7 は c7 を支えに打てる。",
+          "expect": {
+            "to_move": "B",
+            "board": ".BW.WB../..BWB..W/WWWWW.W./WWBWWWBB/WBWWW.B./WBWWBB../.WBBBB../W.BW....",
+            "flips": ["d5", "c6", "b7"],
+            "legal_moves": ["d1", "a2", "b2", "f2", "g2", "f5", "a7", "b8", "e8"],
+            "edges": [
+              {
+                "edge": "left",
+                "cells": "..WWWW.W"
+              }
+            ]
+          }
+        },
+        {
+          "moves": ["b7", "a8", "a7"],
+          "reason": "黒 a7 は b7 を返して左辺に黒石を残す。",
+          "expect": {
+            "to_move": "W",
+            "board": ".BW.WB../..BWB..W/WWWWW.W./WWBWWWBB/WBWWW.B./WBWWBB../BBBBBB../W.BW....",
+            "flips": ["b7"],
+            "edges": [
+              {
+                "edge": "left",
+                "cells": "..WWWWBW"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "block-b",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "局面 B は白 36 手目 g1。局面 A と同じ白ブロックでも c7 は空き。",
+      "transcript": [
+        "e6", "d6", "c4", "f4", "d7", "c5", "c6", "c3", "c2", "b5", "g3", "b4", "d3", "g4", "a5", "b6",
+        "h4", "e3", "e2", "c1", "d2", "a6", "b1", "g5", "b3", "e7", "a4", "h2", "f7", "e1", "f1", "d8",
+        "c8", "a3", "f6", "g1"
+      ],
+      "to_move": "B",
+      "board": ".BW.WWW./..BWB..W/WWWWW.W./WWBWWWBB/WBWBW.B./WWBWBB../...BBB../..BW....",
+      "expect": {
+        "edges": [
+          {
+            "edge": "left",
+            "cells": "..WWWW..",
+            "label": "block",
+            "color": "W"
+          },
+          {
+            "edge": "bottom",
+            "cells": "..BW...."
+          }
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["b7"],
+          "reason": "黒 b7 は a8 の X。白は a8 に応手できる。",
+          "expect": {
+            "to_move": "W",
+            "board": ".BW.WWW./..BWB..W/WWWWW.W./WWBWWWBB/WBWBW.B./WBBWBB../.B.BBB../..BW....",
+            "flips": ["b6"],
+            "legal_moves": ["a1", "d1", "b2", "f2", "g6", "h6", "a7", "c7", "g7", "a8", "b8", "e8", "f8", "g8"],
+            "corner_replies": ["a1", "a8"],
+            "new_corner_replies": ["a8"],
+            "near_corner": {
+              "corner": "a8",
+              "type": "X"
+            }
+          }
+        },
+        {
+          "moves": ["b7", "a8"],
+          "reason": "左辺は A と同じ。7 行目が .W.BBB.. で、黒 a7 は非合法。全 9 応手の後に白 a7 が合法。",
+          "expect": {
+            "to_move": "B",
+            "board": ".BW.WWW./..BWB..W/WWWWW.W./WWBWWWBB/WBWWW.B./WBWWBB../.W.BBB../W.BW....",
+            "flips": ["d5", "c6", "b7"],
+            "legal_moves": ["d1", "a2", "b2", "f2", "g2", "f5", "c7", "b8", "e8"],
+            "edges": [
+              {
+                "edge": "left",
+                "cells": "..WWWW.W"
+              }
+            ],
+            "all_replies_allow": "a7",
+            "illegal_moves": ["a7"]
+          }
+        },
+        {
+          "moves": ["b7", "a8", "d1", "a7"],
+          "reason": "白の a8→a7 の連打。中間の黒 d1 は別の場所の着手。",
+          "expect": {
+            "to_move": "B",
+            "board": ".BBBWWW./..BBB..W/WWWBW.W./WWBBWWBB/WBWBW.B./WWWBBB../WW.BBB../W.BW....",
+            "flips": ["b6"],
+            "edges": [
+              {
+                "edge": "left",
+                "cells": "..WWWWWW"
+              }
+            ]
+          }
+        },
+        {
+          "moves": ["b7", "a7"],
+          "reason": "白が隅を見送り a7 へ先着する C の枝。",
+          "expect": {
+            "to_move": "B",
+            "board": ".BW.WWW./..BWB..W/WWWWW.W./WWBWWWBB/WBWBW.B./WWBWBB../WB.BBB../..BW....",
+            "flips": ["b6"],
+            "legal_moves": ["d1", "a2", "b2", "f2", "g2", "f3", "f5", "e8"],
+            "corner_replies": [],
+            "near_corner": {
+              "corner": "a8",
+              "type": "C"
+            }
+          }
+        },
+        {
+          "moves": ["b7", "a7", "d1", "a8"],
+          "reason": "黒 d1 なら白の a7→a8 も合法。",
+          "expect": {
+            "to_move": "B",
+            "board": ".BBBWWW./..BBB..W/WWWBW.W./WWBBWWBB/WBWWW.B./WWWWBB../WW.BBB../W.BW....",
+            "flips": ["d5", "c6", "b7"],
+            "edges": [
+              {
+                "edge": "left",
+                "cells": "..WWWWWW"
+              }
+            ]
+          }
+        },
+        {
+          "moves": ["b7", "a7", "f3"],
+          "reason": "黒 f3 なら白 a8 は非合法。C 先着の順は全応手に成立しない。",
+          "expect": {
+            "to_move": "W",
+            "board": ".BW.WWW./..BWB..W/WWWWWBW./WWBWBWBB/WBWBW.B./WWBWBB../WB.BBB../..BW....",
+            "flips": ["e4"],
+            "corner_replies": ["a1"],
+            "illegal_moves": ["a8"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "wing",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "下辺の白ウィングに対する b7→a8→b8 のもぐり。",
+      "transcript": [
+        "e6", "f4", "d3", "e7", "f7", "c4", "e8", "e2", "f3", "f5", "g5", "g8", "c5", "f2", "b3", "c6",
+        "c3", "a3", "g6", "f6", "c2", "b4", "a5", "f8", "g2", "b6", "e3", "d2", "d7", "g3", "c7", "h5",
+        "a4", "a2", "a1", "g1", "g4", "c8", "b2", "d8"
+      ],
+      "to_move": "B",
+      "board": "B.....W./BBBWWWW./BBBWWWW./BBWWBBB./B.WWWBWW/.BW.BWW./..WBWW../..WWWWW.",
+      "expect": {
+        "edges": [
+          {
+            "edge": "bottom",
+            "cells": "..WWWWW.",
+            "label": "wing",
+            "color": "W"
+          }
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["b7"],
+          "reason": "黒 b7 は a8 の X。白は a8 に応手できる。",
+          "expect": {
+            "to_move": "W",
+            "board": "B.....W./BBBWWWW./BBBWWWW./BBWWBBB./B.WBWBWW/.BB.BWW./.BBBWW../..WWWWW.",
+            "flips": ["d5", "c6", "c7"],
+            "legal_moves": ["b1", "c1", "h3", "h4", "b5", "a6", "d6", "a7", "a8"],
+            "corner_replies": ["a8"],
+            "new_corner_replies": ["a8"],
+            "near_corner": {
+              "corner": "a8",
+              "type": "X"
+            }
+          }
+        },
+        {
+          "moves": ["b7", "a8"],
+          "reason": "白が a8 を取った後に黒 b8 が合法。",
+          "expect": {
+            "to_move": "B",
+            "board": "B.....W./BBBWWWW./BBBWWWW./BBWWWBB./B.WWWBWW/.BW.BWW./.WBBWW../W.WWWWW.",
+            "flips": ["e4", "d5", "c6", "b7"],
+            "legal_moves": ["c1", "d1", "e1", "f1", "h2", "h3", "b5", "d6", "h6", "a7", "g7", "h7", "b8"],
+            "edges": [
+              {
+                "edge": "bottom",
+                "cells": "W.WWWWW."
+              }
+            ]
+          }
+        },
+        {
+          "moves": ["b7", "a8", "b8"],
+          "reason": "黒 b8 が b7 を返して下辺に黒石を残す。白の全応手を経ても黒 h8 が合法。",
+          "expect": {
+            "to_move": "W",
+            "board": "B.....W./BBBWWWW./BBBWWWW./BBWWWBB./B.WWWBWW/.BW.BWW./.BBBWW../WBWWWWW.",
+            "flips": ["b7"],
+            "legal_moves": ["b1", "c1", "h3", "h4", "a6", "d6", "a7"],
+            "edges": [
+              {
+                "edge": "bottom",
+                "cells": "WBWWWWW."
+              }
+            ],
+            "all_replies_allow": "h8"
+          }
+        },
+        {
+          "moves": ["b7", "a8", "b8", "b1"],
+          "reason": "白 b1 を中間手にした場合にも、黒 h8 が残る。",
+          "expect": {
+            "to_move": "B",
+            "board": "BW....W./BBWWWWW./BBBWWWW./BBWWWBB./B.WWWBWW/.BW.BWW./.BBBWW../WBWWWWW.",
+            "flips": ["c2"],
+            "corner_replies": ["h1", "h8"]
+          }
+        },
+        {
+          "moves": ["b7", "b1"],
+          "reason": "白は a8 を見送って b1 に打てる。この枝では黒 b8 は非合法。",
+          "expect": {
+            "to_move": "B",
+            "board": "BW....W./BBWWWWW./BBBWWWW./BBWWBBB./B.WBWBWW/.BB.BWW./.BBBWW../..WWWWW.",
+            "flips": ["c2"],
+            "legal_moves": ["c1", "d1", "e1", "f1", "h1", "h2", "h3", "b5", "d6", "h6", "g7", "h7"],
+            "edges": [
+              {
+                "edge": "bottom",
+                "cells": "..WWWWW."
+              }
+            ],
+            "illegal_moves": ["b8"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "wing-counterexample",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "同じ下辺の白ウィングで b7→a8 が合法でも、黒 b8 に必要な受けの石がない。",
+      "transcript": [
+        "c4", "e3", "f6", "e6", "f7", "b4", "f5", "e7", "d7", "c6", "d3", "e8", "d8", "e2", "c3", "g8",
+        "a5", "f4", "g5", "g6", "f3", "d6", "f8", "g3", "g4", "h5", "c5", "c8"
+      ],
+      "to_move": "B",
+      "board": "......../....W.../..BBBWW./.BBBBBW./B.BWWWWW/..WBWBW./...WBB../..WWWWW.",
+      "expect": {
+        "edges": [
+          {
+            "edge": "bottom",
+            "cells": "..WWWWW.",
+            "label": "wing",
+            "color": "W"
+          }
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["b7"],
+          "reason": "黒 b7 は a8 の X。白は a8 に応手できる。",
+          "expect": {
+            "to_move": "W",
+            "board": "......../....W.../..BBBWW./.BBBBBW./B.BBWWWW/..BBWBW./.B.WBB../..WWWWW.",
+            "flips": ["d5", "c6"],
+            "legal_moves": ["b2", "c2", "d2", "a3", "b3", "a4", "b5", "a6", "b6", "c7", "g7", "a8"],
+            "corner_replies": ["a8"],
+            "new_corner_replies": ["a8"],
+            "near_corner": {
+              "corner": "a8",
+              "type": "X"
+            }
+          }
+        },
+        {
+          "moves": ["b7", "a8"],
+          "reason": "b8 の上の b7 は白、次の b6 は空き。右の下辺は h8 が空き。斜めにも挟める列はない。",
+          "expect": {
+            "to_move": "B",
+            "board": "......../....W.../..BBBWW./.BBBWBW./B.BWWWWW/..WBWBW./.W.WBB../W.WWWWW.",
+            "flips": ["e4", "d5", "c6", "b7"],
+            "legal_moves": ["e1", "f1", "f2", "h2", "h3", "h4", "b6", "h6", "c7", "h7"],
+            "edges": [
+              {
+                "edge": "bottom",
+                "cells": "W.WWWWW."
+              }
+            ],
+            "illegal_moves": ["b8"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "mountain",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "白の山には両側の C マスに白石がある。a8 後に黒は同じ辺の C にも左辺の a7 にも入り込めない。",
+      "transcript": [
+        "f5", "f4", "g3", "d6", "c5", "e6", "c4", "g5", "c7", "b5", "f7", "h2", "b4", "d3", "b3", "e7",
+        "f8", "e8", "d8", "g8", "d2", "c3", "f3", "b2", "h3", "b8", "d7", "c8", "f6", "b6", "h6", "g7",
+        "a6", "c6", "h1", "f2"
+      ],
+      "to_move": "B",
+      "board": ".......B/.W.B.W.B/.WWB.WBB/.WBWBW../.BWBWWB./BWWWWW.B/..WWWWW./.WWWWWW.",
+      "expect": {
+        "edges": [
+          {
+            "edge": "bottom",
+            "cells": ".WWWWWW.",
+            "label": "mountain",
+            "color": "W"
+          }
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["b7"],
+          "reason": "黒 b7 は a8 の X。白は a8 に応手できる。",
+          "expect": {
+            "to_move": "W",
+            "board": ".......B/.W.B.W.B/.WWB.WBB/.WBWBW../.BWBWWB./BBBWWW.B/.BWWWWW./.WWWWWW.",
+            "flips": ["b6", "c6"],
+            "legal_moves": ["d1", "e1", "c2", "e3", "a4", "h4", "a5", "h5", "a7", "a8"],
+            "corner_replies": ["a8"],
+            "new_corner_replies": ["a8"],
+            "near_corner": {
+              "corner": "a8",
+              "type": "X"
+            }
+          }
+        },
+        {
+          "moves": ["b7", "a8"],
+          "reason": "黒 a7 と h8 は非合法。b8 は白石で埋まっている。",
+          "expect": {
+            "to_move": "B",
+            "board": ".......B/.W.B.W.B/.WWB.WBB/.WBWWW../.BWWWWB./BBWWWW.B/.WWWWWW./WWWWWWW.",
+            "flips": ["e4", "d5", "c6", "b7"],
+            "legal_moves": ["b1", "e1", "a2", "c2", "a3", "e3", "a4", "g4", "a5", "g6"],
+            "edges": [
+              {
+                "edge": "bottom",
+                "cells": "WWWWWWW."
+              }
+            ],
+            "illegal_moves": ["a7", "b8", "h8"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "mountain-counterexample",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "初めの山の形は同じ。a8 後も 6 マスの白石が並ぶが、黒は別の方向から h8 や a7 に入る。",
+      "transcript": [
+        "e6", "d6", "c5", "f6", "e7", "d8", "f8", "f4", "c3", "c7", "g7", "e8", "f5", "f7", "g5", "c4",
+        "d3", "h4", "d7", "d2", "c8", "c2", "b6", "b8", "g6", "b5", "b2", "g8", "h6", "a2", "a5", "e3",
+        "c6", "b3"
+      ],
+      "to_move": "B",
+      "board": "......../WWWW..../.WWWW.../..WBWW.W/BBBBWBW./.BBBBBBB/..WBBWW./.WWWWWW.",
+      "expect": {
+        "edges": [
+          {
+            "edge": "bottom",
+            "cells": ".WWWWWW.",
+            "label": "mountain",
+            "color": "W"
+          }
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["b7"],
+          "reason": "黒 b7 は a8 の X。白は a8 に応手できる。",
+          "expect": {
+            "to_move": "W",
+            "board": "......../WWWW..../.WWWW.../..WBWW.W/BBBBWBW./.BBBBBBB/.BBBBWW./.WWWWWW.",
+            "flips": ["c7"],
+            "legal_moves": ["a4", "b4", "g4", "h5", "a6", "a7", "h7", "a8"],
+            "corner_replies": ["a8"],
+            "new_corner_replies": ["a8"],
+            "near_corner": {
+              "corner": "a8",
+              "type": "X"
+            }
+          }
+        },
+        {
+          "moves": ["b7", "a8"],
+          "reason": "山の 6 マスは白のままでも、黒 a7 と h8 はいずれも合法。a1 は先に合法だった離れた隅。",
+          "expect": {
+            "to_move": "B",
+            "board": "......../WWWW..../.WWWW.../..WBWW.W/BBBWWBW./.BWBBBBB/.WBBBWW./WWWWWWW.",
+            "flips": ["d5", "c6", "b7"],
+            "legal_moves": ["a1", "b1", "c1", "d1", "e2", "f2", "f3", "g3", "b4", "g4", "h5", "a7", "h7", "h8"],
+            "corner_replies": ["a1", "h8"],
+            "new_corner_replies": [],
+            "edges": [
+              {
+                "edge": "bottom",
+                "cells": "WWWWWWW."
+              }
+            ]
+          }
+        },
+        {
+          "moves": ["b7", "a8", "a7"],
+          "reason": "黒 a7 は c7 を支えに b7 を返して左辺に残る。",
+          "expect": {
+            "to_move": "W",
+            "board": "......../WWWW..../.WWWW.../..WBWW.W/BBBWWBW./.BWBBBBB/BBBBBWW./WWWWWWW.",
+            "flips": ["b7"],
+            "edges": [
+              {
+                "edge": "left",
+                "cells": ".W..B.BW"
+              }
+            ]
+          }
+        },
+        {
+          "moves": ["b7", "a8", "h8"],
+          "reason": "黒 h8 は斜めに f6 を支えに g7 を返して着手できる。",
+          "expect": {
+            "to_move": "W",
+            "board": "......../WWWW..../.WWWW.../..WBWW.W/BBBWWBW./.BWBBBBB/.WBBBWB./WWWWWWWB",
+            "flips": ["g7"],
+            "edges": [
+              {
+                "edge": "bottom",
+                "cells": "WWWWWWWB"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "bomb",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "左辺は外側が白、中央が黒の厳密な爆弾形。a8 後に黒 a7 の切り返しがある。",
+      "transcript": [
+        "e6", "d6", "c7", "f5", "c6", "f4", "g5", "e7", "f6", "h4", "f8", "d8", "g3", "g6", "h6", "b6",
+        "c8", "f2", "h2", "h5", "c3", "d7", "a5", "c5", "d3", "f3", "b4", "b8", "f1", "c2", "c1", "a3",
+        "c4", "a6", "e3", "b5", "a4", "d2", "e1", "b2", "h3", "e8", "e2", "g1", "f7", "g2"
+      ],
+      "to_move": "B",
+      "board": "..B.BBW./.WBBBWWB/W.WBWWBB/BBBWWW.B/BWWBWBWB/WWWWBBBB/..WWWB../.WWWWB..",
+      "expect": {
+        "edges": [
+          {
+            "edge": "left",
+            "cells": "..WBBW..",
+            "label": "bomb",
+            "color": "W"
+          }
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["b7"],
+          "reason": "黒 b7 は a8 の X。白は a8 に応手できる。",
+          "expect": {
+            "to_move": "W",
+            "board": "..B.BBW./.WBBBWWB/W.WBWWBB/BBBWWW.B/BBWBWBWB/WBBWBBBB/.BBBBB../.WWWWB..",
+            "flips": ["b5", "b6", "c6", "c7", "d7", "e7"],
+            "legal_moves": ["b1", "d1", "b3", "g4", "a7", "g7", "h7", "a8", "g8"],
+            "corner_replies": ["a8"],
+            "new_corner_replies": ["a8"],
+            "near_corner": {
+              "corner": "a8",
+              "type": "X"
+            }
+          }
+        },
+        {
+          "moves": ["b7", "a8"],
+          "reason": "左辺の黒 a5 を支えに黒 a7 が合法。",
+          "expect": {
+            "to_move": "B",
+            "board": "..B.BBW./.WBBBWWB/W.WBWWBB/BBBWWW.B/BBWWWBWB/WBWWBBBB/.WBBBB../WWWWWB..",
+            "flips": ["d5", "c6", "b7"],
+            "legal_moves": ["a1", "h1", "a2", "b3", "g4", "a7"],
+            "edges": [
+              {
+                "edge": "left",
+                "cells": "..WBBW.W"
+              }
+            ]
+          }
+        },
+        {
+          "moves": ["b7", "a8", "a7"],
+          "reason": "黒 a7 は a6 と b7 を返して左辺に残る。",
+          "expect": {
+            "to_move": "W",
+            "board": "..B.BBW./.WBBBWWB/W.WBWWBB/BBBWWW.B/BBWWWBWB/BBWWBBBB/BBBBBB../WWWWWB..",
+            "flips": ["a6", "b7"],
+            "edges": [
+              {
+                "edge": "left",
+                "cells": "..WBBBBW"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "bomb-counterexample",
+      "source": "計画 0064 の自前棋譜",
+      "reason": "左辺は外側が黒、中央が白の厳密な爆弾形。黒 a7 に必要な挟む列がなく、白の局所連打が残る。",
+      "transcript": [
+        "e6", "f6", "c4", "e3", "f5", "c5", "c3", "f4", "g7", "c6", "g3", "b4", "b5", "c2", "c1", "a4",
+        "g4", "b2", "f3", "d2", "a3", "e7", "d8", "h3", "a6", "a5", "e2", "d6"
+      ],
+      "to_move": "B",
+      "board": "..B...../.BBBB.../B.W.BWWW/WWBWBWW./WWWWWW../B.WWBB../....B.B./...B....",
+      "expect": {
+        "edges": [
+          {
+            "edge": "left",
+            "cells": "..BWWB..",
+            "label": "bomb",
+            "color": "B"
+          }
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["b7"],
+          "reason": "黒 b7 は a8 の X。白 a8 が新しく合法になり、a1・h8 は黒 b7 より前から合法。",
+          "expect": {
+            "to_move": "W",
+            "board": "..B...../.BBBB.../B.W.BWWW/WWBWBWW./WWWBWW../B.BWBB../.B..B.B./...B....",
+            "flips": ["d5", "c6"],
+            "legal_moves": ["a1", "d1", "e1", "a2", "f2", "d3", "b6", "g6", "a7", "c7", "d7", "f7", "a8", "e8", "f8", "h8"],
+            "corner_replies": ["a1", "a8", "h8"],
+            "new_corner_replies": ["a8"],
+            "near_corner": {
+              "corner": "a8",
+              "type": "X"
+            }
+          }
+        },
+        {
+          "moves": ["b7", "a8"],
+          "reason": "黒 a7 が非合法。黒の全 7 応手に対し白 a7 が合法。",
+          "expect": {
+            "to_move": "B",
+            "board": "..B...../.BBBB.../B.W.BWWW/WWBWWWW./WWWWWW../B.WWBB../.W..B.B./W..B....",
+            "flips": ["e4", "d5", "c6", "b7"],
+            "legal_moves": ["f2", "h4", "g5", "h5", "b6", "c7", "c8"],
+            "edges": [
+              {
+                "edge": "left",
+                "cells": "..BWWB.W"
+              }
+            ],
+            "all_replies_allow": "a7",
+            "illegal_moves": ["a7"]
+          }
+        },
+        {
+          "moves": ["b7", "a8", "f2", "a7"],
+          "reason": "黒 f2 を中間手にした白 a8→a7 の局所連打。白 a7 は a6 を返す。",
+          "expect": {
+            "to_move": "B",
+            "board": "..B...../.BBBBB../B.W.BBWW/WWBWWBW./WWWWWB../W.WWBB../WW..B.B./W..B....",
+            "flips": ["a6"],
+            "edges": [
+              {
+                "edge": "left",
+                "cells": "..BWWWWW"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "terminal-with-empties",
+      "source": "rust/reversi-ai/src/explain.rs の candidate_can_end_the_game_with_empty_squares",
+      "reason": "空きマスが残ったまま双方の合法手がなくなる合成盤。",
+      "to_move": "B",
+      "board": ".WB...../BW....../..B...../......../......../......../......../........",
+      "branches": [
+        {
+          "moves": ["a1"],
+          "reason": "黒 a1 の後は両色の合法手がゼロ。黒・白いずれもパスを挟まずここで終局。",
+          "expect": {
+            "to_move": "W",
+            "board": "BBB...../BB....../..B...../......../......../......../......../........",
+            "flips": ["b1", "b2"],
+            "legal_moves": [],
+            "other_legal_moves": [],
+            "openness": 4
+          }
+        }
+      ]
+    }
+  ]
+}
