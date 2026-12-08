@@ -145,14 +145,16 @@ separate, decision-position threshold is `exact_solver_empty_squares`.
 
 ### StrategicEvaluator (master opponent)
 
-Hand-tuned weights based on known Othello strategy:
+既定の係数は隅・安定石・合法手数・辺・パリティ・石差の順に
+`100,20,10,5,15,1`。空き隅に隣接する C/X を隅項に含め、安定石は隅起点の辺方向、
+辺は隅を除いた石差、パリティは空きの奇偶に応じた手番色共通の符号で評価する。
+石差項は 51 石から適用する。
 
-- **Corner control**: corners are permanent. Penalize C-squares and X-squares adjacent to empty corners.
-- **Stability**: count discs that can never be flipped (corner-anchored lines, full edges).
-- **Mobility**: count of legal moves for each side. Most important midgame factor.
-- **Edge control**: evaluate edge patterns (balanced edges, wedges).
-- **Parity**: last-move advantage in endgame regions.
-- **Piece count**: only significant in endgame. Fewer pieces is often better in opening/midgame.
+実験用プロファイルは展開済みの着手番号 1〜60 の係数表。静的評価盤面の占有数で
+選ぶため、パスで係数は変わらない。係数変更はヒューリスティック TT の評価文脈に
+含める。特徴を追加する実験と完全読みの採点は独立に扱う。
+[プロファイルとリーグの仕様](../specs/reversi-ai.md#strategic-プロファイルリーグ)
+を参照。
 
 ### NoviceEvaluator (beginner opponent)
 

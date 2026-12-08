@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use reversi_ai::config::{AiConfig, DecisionMoveConfig};
 use reversi_ai::eval::novice::NoviceEvaluator;
 use reversi_ai::eval::strategic::StrategicEvaluator;
+use reversi_ai::eval::strategic_profile::StrategicProfile;
 use reversi_ai::eval::table32::{phase, PartialTable32Evaluator, Table32Evaluator};
 use reversi_ai::eval::trained::TrainedEvaluator;
 use reversi_ai::eval::{BoardEvaluator, EvalResult};
@@ -15,9 +16,9 @@ use reversi_engine::xot::XotList;
 use std::time::{Duration, Instant};
 
 fn usage() -> &'static str {
-    "usage: reversi-ai-cli [--evaluator strategic|novice|trained|trained-table32|trained-table32-partial] [--trained-artifact PATH] [--fallback-artifact PATH] [--opening-depth N] \
+    "usage: reversi-ai-cli [--evaluator strategic|novice|trained|trained-table32|trained-table32-partial] [--strategic-profile PATH] [--trained-artifact PATH] [--fallback-artifact PATH] [--opening-depth N] \
 --midgame-depth N --endgame-depth N [--exact-solver-empty-squares N] \
-[--profile strong-engine-hcap-v1] [--time-limit-ms N] [--node-limit N] [--unbounded-search] [--exact-cache-scope turn|game] [--trace-table32-phases] (default cache scope: turn; explicit game is diagnostic only)\n\nadvisor mode: --advisor-analysis [--print-advisor-config-id] --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\ndecision-move match mode: --decision-move-phases --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\nstdin/stdout protocol: position_id<TAB>64-char-board<TAB>B|W -> position_id<TAB>move|pass (advisor: JSON v2)\n\nXOT opening mode: --xot-opening [large|small]"
+[--profile strong-engine-hcap-v1] [--time-limit-ms N] [--node-limit N] [--node-limit-only N] [--unbounded-search] [--exact-cache-scope turn|game] [--trace-table32-phases] (default cache scope: turn; explicit game is diagnostic only)\n\nadvisor mode: --advisor-analysis [--print-advisor-config-id] --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\ndecision-move match mode: --decision-move-phases --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\nstdin/stdout protocol: position_id<TAB>64-char-board<TAB>B|W -> position_id<TAB>move|pass (advisor: JSON v2)\n\nXOT opening mode: --xot-opening [large|small]"
 }
 
 fn parse_u8(value: &str, option: &str) -> Result<u8, String> {
@@ -46,11 +47,13 @@ fn parse_u64(value: &str, option: &str) -> Result<u64, String> {
 
 struct CliArgs {
     evaluator: String,
+    strategic_profile: Option<String>,
     trained_artifact: Option<String>,
     fallback_artifact: Option<String>,
     config: AiConfig,
     time_limit: Duration,
     node_limit: Option<u64>,
+    node_limit_only: Option<u64>,
     unbounded_search: bool,
     advisor_config: Option<DecisionMoveConfig>,
     decision_move_config: Option<DecisionMoveConfig>,
@@ -61,12 +64,14 @@ struct CliArgs {
 
 fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, String> {
     let mut evaluator = String::from("strategic");
+    let mut strategic_profile = None;
     let mut opening_depth = 3;
     let mut midgame_depth = 4;
     let mut endgame_depth = 6;
     let mut exact_solver_empty_squares = AiConfig::DEFAULT_EXACT_SOLVER_EMPTY_SQUARES;
     let mut time_limit = Duration::from_secs(30);
     let mut node_limit = None;
+    let mut node_limit_only = None;
     let mut unbounded_search = false;
     let mut explicit_search_limit = false;
     let mut exact_cache_scope = String::from("turn");
@@ -91,6 +96,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
                 std::process::exit(0);
             }
             "--evaluator" => evaluator = value()?,
+            "--strategic-profile" => strategic_profile = Some(value()?),
             "--opening-depth" => {
                 opening_depth = parse_u8(&value()?, "--opening-depth")?;
                 has_explicit_config = true;
@@ -118,6 +124,13 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
                 node_limit = Some(parse_u64(&value()?, "--node-limit")?);
                 explicit_search_limit = true;
             }
+            "--node-limit-only" => {
+                let limit = parse_u64(&value()?, "--node-limit-only")?;
+                if limit == 0 {
+                    return Err("--node-limit-only expects a positive integer".into());
+                }
+                node_limit_only = Some(limit);
+            }
             "--unbounded-search" => unbounded_search = true,
             "--exact-cache-scope" => exact_cache_scope = value()?,
             "--trace-table32-phases" => trace_table32_phases = true,
@@ -137,6 +150,15 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
     }
     if unbounded_search && explicit_search_limit {
         return Err("--unbounded-search conflicts with --time-limit-ms and --node-limit".into());
+    }
+    if node_limit_only.is_some() && (unbounded_search || explicit_search_limit) {
+        return Err(
+            "--node-limit-only conflicts with --time-limit-ms, --node-limit, or --unbounded-search"
+                .into(),
+        );
+    }
+    if strategic_profile.is_some() && evaluator != "strategic" {
+        return Err("--strategic-profile requires --evaluator strategic".into());
     }
     if matches!(
         evaluator.as_str(),
@@ -205,11 +227,13 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
     };
     Ok(CliArgs {
         evaluator,
+        strategic_profile,
         trained_artifact,
         fallback_artifact,
         config,
         time_limit,
         node_limit,
+        node_limit_only,
         unbounded_search,
         advisor_config,
         decision_move_config,
@@ -229,6 +253,9 @@ fn match_config_for_board(args: &CliArgs, board: &Board) -> AiConfig {
 }
 
 fn search_budget(args: &CliArgs) -> SearchBudget {
+    if let Some(limit) = args.node_limit_only {
+        return SearchBudget::with_node_limit_only(limit);
+    }
     let mut budget = if args.unbounded_search {
         SearchBudget::unbounded()
     } else {
@@ -357,7 +384,10 @@ fn main() -> Result<(), String> {
     let evaluated_phases = AtomicU64::new(0);
     let trace = args.trace_table32_phases.then_some(&evaluated_phases);
     let evaluator: Box<dyn BoardEvaluator> = match args.evaluator.as_str() {
-        "strategic" => Box::new(StrategicEvaluator::new()),
+        "strategic" => Box::new(match args.strategic_profile.as_deref() {
+            Some(path) => StrategicEvaluator::with_profile(StrategicProfile::from_path(path)?),
+            None => StrategicEvaluator::new(),
+        }),
         "novice" => Box::new(NoviceEvaluator::new()),
         "trained" => Box::new(
             TrainedEvaluator::from_path(
@@ -656,6 +686,31 @@ mod tests {
         assert!(args(&["--unbounded-search"]).unwrap().unbounded_search);
         assert!(args(&["--unbounded-search", "--time-limit-ms", "1000"]).is_err());
         assert!(args(&["--unbounded-search", "--node-limit", "1000"]).is_err());
+    }
+
+    #[test]
+    fn node_limit_only_accepts_positive_limits_and_rejects_other_budgets() {
+        assert!(args(&["--node-limit-only", "0"]).is_err());
+        assert!(args(&["--node-limit-only", "-1"]).is_err());
+        assert_eq!(
+            args(&["--node-limit-only", "10000"])
+                .unwrap()
+                .node_limit_only,
+            Some(10_000)
+        );
+        for incompatible in [
+            vec!["--time-limit-ms", "1000"],
+            vec!["--node-limit", "1000"],
+            vec!["--unbounded-search"],
+        ] {
+            let mut options = vec!["--node-limit-only", "10000"];
+            options.extend(incompatible);
+            assert!(args(&options).is_err(), "{options:?}");
+        }
+        let combined = args(&["--node-limit", "1000", "--time-limit-ms", "500"]).unwrap();
+        assert_eq!(combined.node_limit, Some(1_000));
+        assert_eq!(combined.time_limit, Duration::from_millis(500));
+        assert_eq!(combined.node_limit_only, None);
     }
 
     #[test]
