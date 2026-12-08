@@ -111,7 +111,9 @@
             "distinct_openness": 2,
             "legal_moves": [],
             "other_legal_moves": ["f4", "g5", "d6", "e6", "f6", "g6"],
-            "frontier": {"B": 4, "W": 10}
+            "frontier": {"B": 4, "W": 10},
+            "region_closures": [],
+            "final_move": null
           }
         },
         {
@@ -121,7 +123,9 @@
             "to_move": "W",
             "board": "WWWWWWW./WWWWWW../WWWWW.../WWWWB.../WWWBBB../W......./W......./........",
             "legal_moves": ["f4", "g5", "d6", "e6", "f6", "g6"],
-            "other_legal_moves": []
+            "other_legal_moves": [],
+            "region_closures": [],
+            "final_move": null
           }
         }
       ]
@@ -981,7 +985,999 @@
             "flips": ["b1", "b2"],
             "legal_moves": [],
             "other_legal_moves": [],
-            "openness": 4
+            "openness": 4,
+            "region_closures": [
+              {"move": "a1", "color": "B"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["a1"],
+                "last": {"move": "a1", "color": "B"}
+              },
+              {
+                "squares": [
+                  "d1", "e1", "f1", "g1", "h1", "c2", "d2", "e2", "f2", "g2", "h2", "a3", "b3",
+                  "d3", "e3", "f3", "g3", "h3", "a4", "b4", "c4", "d4", "e4", "f4", "g4", "h4",
+                  "a5", "b5", "c5", "d5", "e5", "f5", "g5", "h5", "a6", "b6", "c6", "d6", "e6",
+                  "f6", "g6", "h6", "a7", "b7", "c7", "d7", "e7", "f7", "g7", "h7", "a8", "b8",
+                  "c8", "d8", "e8", "f8", "g8", "h8"
+                ],
+                "last": null
+              }
+            ],
+            "final_move": {"move": "a1", "color": "B"}
+          }
+        }
+      ]
+    },
+    {
+      "id": "reserve-middle-edge",
+      "source": "0065 の自前棋譜。標準初期盤から再生。",
+      "reason": "中盤の右辺 h2 は黒だけが打てる。別手 h4 と h5 で温存条件を比較する。",
+      "transcript": [
+        "e6", "d6", "c3", "f4", "d7", "c5", "g4", "g3", "c4", "g5", "b5", "c7", "f5",
+        "a5", "a6", "d8", "a4", "f7", "f6", "d3"
+      ],
+      "to_move": "B",
+      "board": "......../......../..BW..W./B.BWWWW./BBWWBWW./B..WWB../..WW.W../...W....",
+      "expect": {
+        "legal_moves": ["e2", "h2", "e3", "f3", "h4", "h5", "c6", "e7", "b8", "f8", "g8"],
+        "other_legal_moves": ["b2", "c2", "b3", "b4", "g6", "e7", "g7"],
+        "reserve": [
+          {
+            "square": "h2",
+            "moves": ["h4"],
+            "immediate": "exclusive",
+            "replies": {
+              "c2": "exclusive",
+              "b3": "exclusive",
+              "e3": "exclusive",
+              "f3": "exclusive",
+              "h3": "exclusive",
+              "h5": "exclusive",
+              "g6": "exclusive"
+            },
+            "preserved": true
+          },
+          {
+            "square": "h2",
+            "moves": ["h5"],
+            "immediate": "exclusive",
+            "replies": {
+              "b2": "exclusive",
+              "c2": "exclusive",
+              "b3": "exclusive",
+              "b4": "exclusive",
+              "g6": "exclusive",
+              "h6": "exclusive",
+              "g7": "unavailable"
+            },
+            "preserved": false
+          }
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["h4"],
+          "reason": "黒 h4 の直後も h2 は黒専用。白の全合法応手の後にも黒専用で残る。",
+          "expect": {
+            "board": "......../......../..BW..W./B.BBBBBB/BBWWBWB./B..WWB../..WW.W../...W....",
+            "to_move": "W",
+            "legal_moves": ["c2", "b3", "e3", "f3", "h3", "h5", "g6"],
+            "other_legal_moves": ["c2", "d2", "e2", "f2", "g2", "h2", "e3", "b6", "c6", "g6", "e7", "b8", "c8", "f8", "g8"]
+          }
+        },
+        {
+          "moves": ["h5"],
+          "reason": "黒 h5 の直後は h2 が黒専用。白の応手によっては失う。",
+          "expect": {
+            "board": "......../......../..BW..W./B.BWWWW./BBWWBBBB/B..WWB../..WW.W../...W....",
+            "to_move": "W",
+            "legal_moves": ["b2", "c2", "b3", "b4", "g6", "h6", "g7"],
+            "other_legal_moves": ["c2", "e2", "g2", "h2", "e3", "f3", "h3", "h4", "c6", "e7", "b8", "c8", "f8", "g8"]
+          }
+        },
+        {
+          "moves": ["h5", "g7"],
+          "reason": "白 g7 の返石で黒は h2 に打てなくなる。",
+          "expect": {
+            "board": "......../......../..BW..W./B.BWWWW./BBWWWBBB/B..WWW../..WW.WW./...W....",
+            "to_move": "B",
+            "legal_moves": ["c2", "e2", "g2", "e3", "f3", "h3", "h4", "c6", "e7", "c8", "f8", "g8", "h8"],
+            "other_legal_moves": ["b2", "c2", "b3", "b4", "h4", "g6", "h6"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "endgame-diagnostics-54",
+      "source": "0062 の固定棋譜。docs/references/strategic-advisor-score-diagnostics.md の標準初期盤から再生。",
+      "reason": "6 空き。下辺の 5 マス成分と孤立 h8 はいずれも奇数で、白はどちらにも打てない。",
+      "transcript": [
+        "d3", "c3", "b3", "b2", "b1", "a1", "c4", "c1", "c2", "d2", "d1", "e1", "a2",
+        "a3", "f5", "e2", "f1", "g1", "pass", "f2", "pass", "e3", "pass", "b5", "b4", "a5",
+        "a4", "c5", "a6", "f4", "f3", "g3", "g2", "h2", "h1", "h3", "h4", "g4", "c6",
+        "g5", "h5", "b6", "c7", "d6", "e6", "f6", "g6", "h6", "h7", "a7", "pass", "b7",
+        "a8", "d7", "e7", "f7", "g7", "g8"
+      ],
+      "to_move": "B",
+      "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWWWBWB/WWWWWWWB/B.....W.",
+      "expect": {
+        "legal_moves": ["b8", "c8", "d8", "e8", "f8", "h8"],
+        "other_legal_moves": [],
+        "regions": [
+          {
+            "squares": ["b8", "c8", "d8", "e8", "f8"],
+            "black": ["b8", "c8", "d8", "e8", "f8"],
+            "white": [],
+            "parity": "odd"
+          },
+          {"squares": ["h8"], "black": ["h8"], "white": [], "parity": "odd"}
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["b8"],
+          "reason": "別の空き h8 には黒だけが打てるが、下辺の残った成分の c8・d8 に白が打てるようになる。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWBWWWWB/BB....W.",
+            "to_move": "W",
+            "legal_moves": ["c8", "d8"],
+            "other_legal_moves": ["c8", "d8", "e8", "f8", "h8"],
+            "regions": [
+              {
+                "squares": ["c8", "d8", "e8", "f8"],
+                "black": ["c8", "d8", "e8", "f8"],
+                "white": ["c8", "d8"],
+                "parity": "even"
+              },
+              {"squares": ["h8"], "black": ["h8"], "white": [], "parity": "odd"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "endgame-diagnostics-55",
+      "source": "0062 の固定棋譜。docs/references/strategic-advisor-score-diagnostics.md の標準初期盤から再生。",
+      "reason": "5 空き。黒 b8 の後、白が下辺の偶数成分に入れる。白は孤立 h8 に打てない。",
+      "transcript": [
+        "d3", "c3", "b3", "b2", "b1", "a1", "c4", "c1", "c2", "d2", "d1", "e1", "a2",
+        "a3", "f5", "e2", "f1", "g1", "pass", "f2", "pass", "e3", "pass", "b5", "b4", "a5",
+        "a4", "c5", "a6", "f4", "f3", "g3", "g2", "h2", "h1", "h3", "h4", "g4", "c6",
+        "g5", "h5", "b6", "c7", "d6", "e6", "f6", "g6", "h6", "h7", "a7", "pass", "b7",
+        "a8", "d7", "e7", "f7", "g7", "g8", "b8"
+      ],
+      "to_move": "W",
+      "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWBWWWWB/BB....W.",
+      "expect": {
+        "legal_moves": ["c8", "d8"],
+        "other_legal_moves": ["c8", "d8", "e8", "f8", "h8"],
+        "regions": [
+          {
+            "squares": ["c8", "d8", "e8", "f8"],
+            "black": ["c8", "d8", "e8", "f8"],
+            "white": ["c8", "d8"],
+            "parity": "even"
+          },
+          {"squares": ["h8"], "black": ["h8"], "white": [], "parity": "odd"}
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["c8"],
+          "reason": "白 c8 の後は黒番の 4 空き診断盤になる。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWWWWWB/BBW...W.",
+            "to_move": "B",
+            "legal_moves": ["d8", "e8", "f8", "h8"],
+            "other_legal_moves": [],
+            "regions": [
+              {"squares": ["d8", "e8", "f8"], "black": ["d8", "e8", "f8"], "white": [], "parity": "odd"},
+              {"squares": ["h8"], "black": ["h8"], "white": [], "parity": "odd"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "endgame-diagnostics-56",
+      "source": "0062 の固定棋譜。docs/references/strategic-advisor-score-diagnostics.md の標準初期盤から再生。",
+      "reason": "4 空き。独立完全読みを 0062 の全候補値と照合し、h8 を使う枝と温存する枝を再生する。",
+      "transcript": [
+        "d3", "c3", "b3", "b2", "b1", "a1", "c4", "c1", "c2", "d2", "d1", "e1", "a2",
+        "a3", "f5", "e2", "f1", "g1", "pass", "f2", "pass", "e3", "pass", "b5", "b4", "a5",
+        "a4", "c5", "a6", "f4", "f3", "g3", "g2", "h2", "h1", "h3", "h4", "g4", "c6",
+        "g5", "h5", "b6", "c7", "d6", "e6", "f6", "g6", "h6", "h7", "a7", "pass", "b7",
+        "a8", "d7", "e7", "f7", "g7", "g8", "b8", "c8"
+      ],
+      "to_move": "B",
+      "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWWWWWB/BBW...W.",
+      "expect": {
+        "legal_moves": ["d8", "e8", "f8", "h8"],
+        "other_legal_moves": [],
+        "regions": [
+          {"squares": ["d8", "e8", "f8"], "black": ["d8", "e8", "f8"], "white": [], "parity": "odd"},
+          {"squares": ["h8"], "black": ["h8"], "white": [], "parity": "odd"}
+        ],
+        "exact": {
+          "scores": {"d8": -16, "e8": -24, "f8": -34, "h8": -16},
+          "best": ["d8", "h8"]
+        },
+        "reserve": [
+          {
+            "square": "h8",
+            "moves": ["d8"],
+            "immediate": "exclusive",
+            "replies": {"e8": "exclusive", "f8": "exclusive"},
+            "preserved": true
+          },
+          {
+            "square": "d8",
+            "moves": ["h8"],
+            "immediate": "exclusive",
+            "replies": {"pass": "exclusive"},
+            "preserved": true
+          }
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["h8"],
+          "reason": "黒 h8 は 1 マス成分を閉じる。白が打てず、対局は別領域で続く。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWWWWBB/BBW...WB",
+            "to_move": "W",
+            "legal_moves": [],
+            "other_legal_moves": ["d8", "e8", "f8"],
+            "regions": [
+              {"squares": ["d8", "e8", "f8"], "black": ["d8", "e8", "f8"], "white": [], "parity": "odd"}
+            ],
+            "region_closures": [
+              {"move": "h8", "color": "B"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["d8", "e8", "f8"],
+                "last": null
+              },
+              {
+                "squares": ["h8"],
+                "last": {"move": "h8", "color": "B"}
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["h8", "pass"],
+          "reason": "白のパスで盤も成分も変わらず黒番に戻る。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWWWWBB/BBW...WB",
+            "to_move": "B",
+            "legal_moves": ["d8", "e8", "f8"],
+            "other_legal_moves": [],
+            "regions": [
+              {"squares": ["d8", "e8", "f8"], "black": ["d8", "e8", "f8"], "white": [], "parity": "odd"}
+            ],
+            "region_closures": [
+              {"move": "h8", "color": "B"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["d8", "e8", "f8"],
+                "last": null
+              },
+              {
+                "squares": ["h8"],
+                "last": {"move": "h8", "color": "B"}
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["d8"],
+          "reason": "黒 d8 の直後は h8 を温存し、白は同じ下辺成分の e8・f8 に応じられる。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWBBWWB/BBBB..W.",
+            "to_move": "W",
+            "legal_moves": ["e8", "f8"],
+            "other_legal_moves": ["e8", "f8", "h8"],
+            "regions": [
+              {"squares": ["e8", "f8"], "black": ["e8", "f8"], "white": ["e8", "f8"], "parity": "even"},
+              {"squares": ["h8"], "black": ["h8"], "white": [], "parity": "odd"}
+            ],
+            "region_closures": [],
+            "tracked_closures": [
+              {
+                "squares": ["d8", "e8", "f8"],
+                "last": null
+              },
+              {
+                "squares": ["h8"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["d8", "e8"],
+          "reason": "白 e8 の後も h8 は黒専用。e8 と h8 は別領域。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWWWWWB/BBBBW.W.",
+            "to_move": "B",
+            "legal_moves": ["f8", "h8"],
+            "other_legal_moves": [],
+            "regions": [
+              {"squares": ["f8"], "black": ["f8"], "white": [], "parity": "odd"},
+              {"squares": ["h8"], "black": ["h8"], "white": [], "parity": "odd"}
+            ],
+            "region_closures": [],
+            "tracked_closures": [
+              {
+                "squares": ["d8", "e8", "f8"],
+                "last": null
+              },
+              {
+                "squares": ["h8"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["d8", "f8"],
+          "reason": "白 f8 の後も h8 は黒専用。f8 と h8 は別領域。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWWWBWB/WWWBWWWB/BBBB.WW.",
+            "to_move": "B",
+            "legal_moves": ["e8", "h8"],
+            "other_legal_moves": ["e8"],
+            "regions": [
+              {"squares": ["e8"], "black": ["e8"], "white": ["e8"], "parity": "odd"},
+              {"squares": ["h8"], "black": ["h8"], "white": [], "parity": "odd"}
+            ],
+            "region_closures": [],
+            "tracked_closures": [
+              {
+                "squares": ["d8", "e8", "f8"],
+                "last": null
+              },
+              {
+                "squares": ["h8"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "endgame-diagnostics-57",
+      "source": "0062 の固定棋譜。docs/references/strategic-advisor-score-diagnostics.md の標準初期盤から再生。",
+      "reason": "3 空き。黒 d8 の後、白は e8 と f8 に打てる。h8 は黒だけが打てる。",
+      "transcript": [
+        "d3", "c3", "b3", "b2", "b1", "a1", "c4", "c1", "c2", "d2", "d1", "e1", "a2",
+        "a3", "f5", "e2", "f1", "g1", "pass", "f2", "pass", "e3", "pass", "b5", "b4", "a5",
+        "a4", "c5", "a6", "f4", "f3", "g3", "g2", "h2", "h1", "h3", "h4", "g4", "c6",
+        "g5", "h5", "b6", "c7", "d6", "e6", "f6", "g6", "h6", "h7", "a7", "pass", "b7",
+        "a8", "d7", "e7", "f7", "g7", "g8", "b8", "c8", "d8"
+      ],
+      "to_move": "W",
+      "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWBBWWB/BBBB..W.",
+      "expect": {
+        "legal_moves": ["e8", "f8"],
+        "other_legal_moves": ["e8", "f8", "h8"],
+        "regions": [
+          {"squares": ["e8", "f8"], "black": ["e8", "f8"], "white": ["e8", "f8"], "parity": "even"},
+          {"squares": ["h8"], "black": ["h8"], "white": [], "parity": "odd"}
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["e8"],
+          "reason": "白 e8 後は f8・h8 の 2 空きで黒番。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWWWWWB/BBBBW.W.",
+            "to_move": "B",
+            "legal_moves": ["f8", "h8"],
+            "other_legal_moves": [],
+            "regions": [
+              {"squares": ["f8"], "black": ["f8"], "white": [], "parity": "odd"},
+              {"squares": ["h8"], "black": ["h8"], "white": [], "parity": "odd"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "endgame-diagnostics-58",
+      "source": "0062 の固定棋譜。docs/references/strategic-advisor-score-diagnostics.md の標準初期盤から再生。",
+      "reason": "2 空き。黒の別手 f8 で孤立 h8 の合法色が変わる。",
+      "transcript": [
+        "d3", "c3", "b3", "b2", "b1", "a1", "c4", "c1", "c2", "d2", "d1", "e1", "a2",
+        "a3", "f5", "e2", "f1", "g1", "pass", "f2", "pass", "e3", "pass", "b5", "b4", "a5",
+        "a4", "c5", "a6", "f4", "f3", "g3", "g2", "h2", "h1", "h3", "h4", "g4", "c6",
+        "g5", "h5", "b6", "c7", "d6", "e6", "f6", "g6", "h6", "h7", "a7", "pass", "b7",
+        "a8", "d7", "e7", "f7", "g7", "g8", "b8", "c8", "d8", "e8"
+      ],
+      "to_move": "B",
+      "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWWWWWB/BBBBW.W.",
+      "expect": {
+        "legal_moves": ["f8", "h8"],
+        "other_legal_moves": [],
+        "regions": [
+          {"squares": ["f8"], "black": ["f8"], "white": [], "parity": "odd"},
+          {"squares": ["h8"], "black": ["h8"], "white": [], "parity": "odd"}
+        ],
+        "reserve": [
+          {
+            "square": "h8",
+            "moves": ["f8"],
+            "immediate": "shared",
+            "replies": {"h8": "terminal"},
+            "preserved": false
+          },
+          {
+            "square": "f8",
+            "moves": ["h8"],
+            "immediate": "exclusive",
+            "replies": {"pass": "exclusive"},
+            "preserved": true
+          }
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["f8"],
+          "reason": "黒 f8 は h8 の外の成分を閉じ、h8 に白が打てるようにする。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWWBBBB/BBBBBBW.",
+            "to_move": "W",
+            "legal_moves": ["h8"],
+            "other_legal_moves": ["h8"],
+            "regions": [
+              {"squares": ["h8"], "black": ["h8"], "white": ["h8"], "parity": "odd"}
+            ],
+            "region_closures": [
+              {"move": "f8", "color": "B"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["f8"],
+                "last": {"move": "f8", "color": "B"}
+              },
+              {
+                "squares": ["h8"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["f8", "h8"],
+          "reason": "白 h8 で終局する。黒は次の手番に進まない。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWWWWB/WWWBWWWB/WWWWBBWB/BBBBBBWW",
+            "to_move": "B",
+            "legal_moves": [],
+            "other_legal_moves": [],
+            "regions": [],
+            "region_closures": [
+              {"move": "f8", "color": "B"},
+              {"move": "h8", "color": "W"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["f8"],
+                "last": {"move": "f8", "color": "B"}
+              },
+              {
+                "squares": ["h8"],
+                "last": {"move": "h8", "color": "W"}
+              }
+            ],
+            "final_move": {"move": "h8", "color": "W"}
+          }
+        },
+        {
+          "moves": ["h8", "pass", "f8"],
+          "reason": "黒 h8 の後は白がパスし、黒 f8 で別成分も閉じて終局。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWWBBBB/BBBBBBBB",
+            "to_move": "W",
+            "legal_moves": [],
+            "other_legal_moves": [],
+            "regions": [],
+            "region_closures": [
+              {"move": "h8", "color": "B"},
+              {"move": "f8", "color": "B"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["f8"],
+                "last": {"move": "f8", "color": "B"}
+              },
+              {
+                "squares": ["h8"],
+                "last": {"move": "h8", "color": "B"}
+              }
+            ],
+            "final_move": {"move": "f8", "color": "B"}
+          }
+        }
+      ]
+    },
+    {
+      "id": "endgame-diagnostics-59",
+      "source": "0062 の固定棋譜。docs/references/strategic-advisor-score-diagnostics.md の標準初期盤から再生。",
+      "reason": "1 空き。黒 f8 の直後は両色とも h8 に打てる。手番の白 h8 で終局する。",
+      "transcript": [
+        "d3", "c3", "b3", "b2", "b1", "a1", "c4", "c1", "c2", "d2", "d1", "e1", "a2",
+        "a3", "f5", "e2", "f1", "g1", "pass", "f2", "pass", "e3", "pass", "b5", "b4", "a5",
+        "a4", "c5", "a6", "f4", "f3", "g3", "g2", "h2", "h1", "h3", "h4", "g4", "c6",
+        "g5", "h5", "b6", "c7", "d6", "e6", "f6", "g6", "h6", "h7", "a7", "pass", "b7",
+        "a8", "d7", "e7", "f7", "g7", "g8", "b8", "c8", "d8", "e8", "f8"
+      ],
+      "to_move": "W",
+      "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWBWWB/WWWBWBWB/WWWWBBBB/BBBBBBW.",
+      "expect": {
+        "legal_moves": ["h8"],
+        "other_legal_moves": ["h8"],
+        "regions": [
+          {"squares": ["h8"], "black": ["h8"], "white": ["h8"], "parity": "odd"}
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["h8"],
+          "reason": "白の h8 がこの成分と全盤を閉じる。",
+          "expect": {
+            "board": "WWWWWWWB/WWWWWWBB/WWWWWBWB/WWWWBWWB/WWWWWWWB/WWWBWWWB/WWWWBBWB/BBBBBBWW",
+            "to_move": "B",
+            "legal_moves": [],
+            "other_legal_moves": [],
+            "regions": [],
+            "region_closures": [
+              {"move": "h8", "color": "W"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["h8"],
+                "last": {"move": "h8", "color": "W"}
+              }
+            ],
+            "final_move": {"move": "h8", "color": "W"}
+          }
+        }
+      ]
+    },
+    {
+      "id": "endgame-region-split",
+      "source": "0065 の分割候補棋譜。標準初期盤から再生。",
+      "reason": "四近傍で a1・b1・b2 がつながり、f2 は独立する。",
+      "transcript": [
+        "d3", "c3", "b3", "e3", "f3", "c5", "f6", "g2", "b5", "c6", "f4", "a5", "h1",
+        "f5", "d6", "e7", "d7", "e6", "d8", "c4", "c7", "b7", "a8", "b6", "a4", "f8",
+        "g4", "b4", "e8", "a3", "a7", "g5", "g8", "c2", "h4", "g3", "a2", "h3", "c1",
+        "d1", "d2", "e1", "f1", "f7", "a6", "h6", "e2", "b8", "g7", "c8", "h5", "g6",
+        "h2", "h7", "h8", "g1"
+      ],
+      "to_move": "B",
+      "board": "..BBBBWB/B.WWB.WB/BWWWBBWB/BWBBWBWB/BWWWBWWB/BWBWWBWB/BWWWWWBB/BWWBBBBB",
+      "expect": {
+        "legal_moves": ["b1", "b2", "f2"],
+        "other_legal_moves": ["b1", "f2"],
+        "regions": [
+          {"squares": ["a1", "b1", "b2"], "black": ["b1", "b2"], "white": ["b1"], "parity": "odd"},
+          {"squares": ["f2"], "black": ["f2"], "white": ["f2"], "parity": "odd"}
+        ]
+      },
+      "branches": [
+        {
+          "moves": ["b1"],
+          "reason": "黒 b1 により a1 と b2 は斜めだけで接する別成分になる。f2 も含め奇数成分が三つ残る。",
+          "expect": {
+            "board": ".BBBBBWB/B.BWB.WB/BWWBBBWB/BWBBBBWB/BWWWBBWB/BWBWWBBB/BWWWWWBB/BWWBBBBB",
+            "to_move": "W",
+            "legal_moves": ["a1", "b2", "f2"],
+            "other_legal_moves": ["b2", "f2"],
+            "regions": [
+              {"squares": ["a1"], "black": [], "white": ["a1"], "parity": "odd"},
+              {"squares": ["b2"], "black": ["b2"], "white": ["b2"], "parity": "odd"},
+              {"squares": ["f2"], "black": ["f2"], "white": ["f2"], "parity": "odd"}
+            ],
+            "region_closures": [],
+            "tracked_closures": [
+              {
+                "squares": ["a1", "b1", "b2"],
+                "last": null
+              },
+              {
+                "squares": ["f2"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["b1", "a1"],
+          "reason": "白 a1 は分裂後の単独成分を閉じるが、追跡元の領域は b2 が空いている。",
+          "expect": {
+            "board": "WWWWWWWB/B.BWB.WB/BWWBBBWB/BWBBBBWB/BWWWBBWB/BWBWWBBB/BWWWWWBB/BWWBBBBB",
+            "to_move": "B",
+            "legal_moves": ["b2", "f2"],
+            "other_legal_moves": ["b2", "f2"],
+            "regions": [
+              {"squares": ["b2"], "black": ["b2"], "white": ["b2"], "parity": "odd"},
+              {"squares": ["f2"], "black": ["f2"], "white": ["f2"], "parity": "odd"}
+            ],
+            "region_closures": [
+              {"move": "a1", "color": "W"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["a1", "b1", "b2"],
+                "last": null
+              },
+              {
+                "squares": ["f2"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["b1", "a1", "b2", "f2"],
+          "reason": "黒 b2 が追跡元の領域を閉じ、白 f2 が別成分と全盤を閉じる。",
+          "expect": {
+            "board": "WWWWWWWB/BBBWWWWB/BWBBWWWB/BWBWBWWB/BWWWBWWB/BWBWWWBB/BWWWWWBB/BWWBBBBB",
+            "to_move": "B",
+            "legal_moves": [],
+            "other_legal_moves": [],
+            "regions": [],
+            "region_closures": [
+              {"move": "a1", "color": "W"},
+              {"move": "b2", "color": "B"},
+              {"move": "f2", "color": "W"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["a1", "b1", "b2"],
+                "last": {"move": "b2", "color": "B"}
+              },
+              {
+                "squares": ["f2"],
+                "last": {"move": "f2", "color": "W"}
+              }
+            ],
+            "final_move": {"move": "f2", "color": "W"}
+          }
+        }
+      ]
+    },
+    {
+      "id": "endgame-parity-counterexample",
+      "source": "0065 の優劣の反例候補棋譜。標準初期盤から再生。",
+      "reason": "同じ 4 空きでも 0062 の 3+1 に対し 1+2+1。黒は奇数成分 a3 を埋められるが、f8 には打てない。",
+      "transcript": [
+        "f5", "f6", "e6", "f4", "g6", "d7", "c3", "c5", "d3", "g4", "c6", "c4", "e8",
+        "g7", "f3", "c7", "h4", "b2", "g5", "h3", "b4", "f2", "e7", "e3", "g8", "a4",
+        "c2", "c8", "b5", "d6", "a2", "c1", "b1", "h8", "d1", "a5", "h2", "e2", "b7",
+        "a6", "g3", "f7", "g2", "h5", "d2", "b6", "h7", "g1", "h6", "a1", "a7", "d8",
+        "f1", "h1", "b3", "e1"
+      ],
+      "to_move": "B",
+      "board": "WWWWWWWW/BBBWWWWW/.BWBWWWW/WWBWWBWW/WBWBBBBW/WBWWBWBW/BBWWWBBW/..WWB.BW",
+      "expect": {
+        "legal_moves": ["a3", "b8"],
+        "other_legal_moves": ["a3", "a8", "b8", "f8"],
+        "regions": [
+          {"squares": ["a3"], "black": ["a3"], "white": ["a3"], "parity": "odd"},
+          {"squares": ["a8", "b8"], "black": ["b8"], "white": ["a8", "b8"], "parity": "even"},
+          {"squares": ["f8"], "black": [], "white": ["f8"], "parity": "odd"}
+        ],
+        "exact": {
+          "scores": {"a3": -32, "b8": -30},
+          "best": ["b8"]
+        }
+      },
+      "branches": [
+        {
+          "moves": ["a3"],
+          "reason": "黒 a3 は奇数の単独成分を閉じる。",
+          "expect": {
+            "board": "WWWWWWWW/BBBWWWWW/BBWBWWWW/BWBWWBWW/BBWBBBBW/BBWWBWBW/BBWWWBBW/..WWB.BW",
+            "to_move": "W",
+            "legal_moves": ["a8", "b8", "f8"],
+            "other_legal_moves": ["b8", "f8"],
+            "regions": [
+              {"squares": ["a8", "b8"], "black": ["b8"], "white": ["a8", "b8"], "parity": "even"},
+              {"squares": ["f8"], "black": ["f8"], "white": ["f8"], "parity": "odd"}
+            ],
+            "region_closures": [
+              {"move": "a3", "color": "B"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["a3"],
+                "last": {"move": "a3", "color": "B"}
+              },
+              {
+                "squares": ["a8", "b8"],
+                "last": null
+              },
+              {
+                "squares": ["f8"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["b8"],
+          "reason": "黒 b8 の着手先は a8・b8 の偶数成分。",
+          "expect": {
+            "board": "WWWWWWWW/BBBWWWWW/.BWBWWWW/WWBWWBWW/WBWBBBBW/WBWBBWBW/BBBWWBBW/.BBBB.BW",
+            "to_move": "W",
+            "legal_moves": ["a3", "a8", "f8"],
+            "other_legal_moves": ["a3", "f8"],
+            "regions": [
+              {"squares": ["a3"], "black": ["a3"], "white": ["a3"], "parity": "odd"},
+              {"squares": ["a8"], "black": [], "white": ["a8"], "parity": "odd"},
+              {"squares": ["f8"], "black": ["f8"], "white": ["f8"], "parity": "odd"}
+            ],
+            "region_closures": [],
+            "tracked_closures": [
+              {
+                "squares": ["a3"],
+                "last": null
+              },
+              {
+                "squares": ["a8", "b8"],
+                "last": null
+              },
+              {
+                "squares": ["f8"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "endgame-parity-reply",
+      "source": "0065 の自前棋譜。標準初期盤から再生。",
+      "reason": "5 空きの奇数成分に白 h1 と入ると偶数成分だけが残り、黒は同じ領域に応じられる。",
+      "transcript": [
+        "d3", "c5", "b6", "b5", "c6", "b7", "e6", "c7", "a7", "a6", "d7", "a8", "a4",
+        "b4", "c4", "d6", "e7", "b3", "a3", "f5", "a2", "b8", "f6", "c2", "e3", "f2",
+        "g5", "g7", "f7", "c3", "d1", "h5", "b2", "b1", "a5", "e8", "h8", "f8", "c8",
+        "h7", "h6", "a1", "g8", "g6", "e2", "f4", "g1", "f1", "h4", "d2", "e1", "g2",
+        "d8", "g4", "c1"
+      ],
+      "to_move": "W",
+      "board": "WWBBBBB./WWBBWWW./WWBWB.../WWBWBWWB/WBBBBWWB/WWBBBBWB/WWBBBWWB/WWBBBBBB",
+      "expect": {
+        "legal_moves": ["h1", "f3"],
+        "other_legal_moves": ["h2", "f3", "g3", "h3"],
+        "regions": [
+          {
+            "squares": ["h1", "h2", "f3", "g3", "h3"],
+            "black": ["h2", "f3", "g3", "h3"],
+            "white": ["h1", "f3"],
+            "parity": "odd"
+          }
+        ],
+        "exact": {
+          "scores": {"h1": 6, "f3": 4},
+          "best": ["h1"]
+        }
+      },
+      "branches": [
+        {
+          "moves": ["h1"],
+          "reason": "白 h1 は奇数領域に入り、4 マスの偶数成分を残す。",
+          "expect": {
+            "board": "WWWWWWWW/WWBBWWW./WWBWB.../WWBWBWWB/WBBBBWWB/WWBBBBWB/WWBBBWWB/WWBBBBBB",
+            "to_move": "B",
+            "legal_moves": ["h2", "f3", "g3", "h3"],
+            "other_legal_moves": ["f3"],
+            "regions": [
+              {
+                "squares": ["h2", "f3", "g3", "h3"],
+                "black": ["h2", "f3", "g3", "h3"],
+                "white": ["f3"],
+                "parity": "even"
+              }
+            ]
+          }
+        },
+        {
+          "moves": ["h1", "h2"],
+          "reason": "黒 h2 は同じ追跡元領域への合法応手。",
+          "expect": {
+            "board": "WWWWWWWW/WWBBBBBB/WWBWB.../WWBWBWWB/WBBBBWWB/WWBBBBWB/WWBBBWWB/WWBBBBBB",
+            "to_move": "W",
+            "legal_moves": ["f3", "g3", "h3"],
+            "other_legal_moves": ["f3", "g3", "h3"],
+            "regions": [
+              {
+                "squares": ["f3", "g3", "h3"],
+                "black": ["f3", "g3", "h3"],
+                "white": ["f3", "g3", "h3"],
+                "parity": "odd"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "endgame-rose-reverse-parity",
+      "source": "Brian Rose, Othello: A Minute to Learn... A Lifetime to Master, 第8章 図8-13〜16（pp. 50–51）。1982年世界選手権の黒 Tanida。https://www.worldothello.org/application/files/9317/0153/2429/Othello-Brian-Rose.pdf#page=57",
+      "reason": "別領域の手止まりを黒が白の強制パスを挟んで両方取る。図8-13の全盤面から開始する。",
+      "board": "..WW.WWB/B.WWWWWB/BBWWWWWB/BWWWBWWB/BBBBWWWB/WBWWWWWB/WWBBBBBB/WWWWWWWW",
+      "to_move": "B",
+      "expect": {
+        "legal_moves": ["b1", "e1", "b2"],
+        "other_legal_moves": ["a1", "b2"],
+        "regions": [
+          {"squares": ["a1", "b1", "b2"], "black": ["b1", "b2"], "white": ["a1", "b2"], "parity": "odd"},
+          {"squares": ["e1"], "black": ["e1"], "white": [], "parity": "odd"}
+        ],
+        "exact": {
+          "scores": {"b1": 2, "e1": -16, "b2": -16},
+          "best": ["b1"]
+        }
+      },
+      "branches": [
+        {
+          "moves": ["b1"],
+          "reason": "黒 b1 で左上の領域が斜めに接する二つの成分に割れる。",
+          "expect": {
+            "board": ".BWW.WWB/B.BWWWWB/BBWBWWWB/BWWWBWWB/BBBBWWWB/WBWWWWWB/WWBBBBBB/WWWWWWWW",
+            "to_move": "W",
+            "legal_moves": ["a1", "b2"],
+            "other_legal_moves": ["e1", "b2"],
+            "regions": [
+              {"squares": ["a1"], "black": [], "white": ["a1"], "parity": "odd"},
+              {"squares": ["e1"], "black": ["e1"], "white": [], "parity": "odd"},
+              {"squares": ["b2"], "black": ["b2"], "white": ["b2"], "parity": "odd"}
+            ],
+            "region_closures": [],
+            "tracked_closures": [
+              {
+                "squares": ["a1", "b1", "b2"],
+                "last": null
+              },
+              {
+                "squares": ["e1"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["b1", "a1"],
+          "reason": "白 a1 が現在の孤立成分を埋める。追跡元の左上には b2 が残る。",
+          "expect": {
+            "board": "WWWW.WWB/W.BWWWWB/WBWBWWWB/WWWWBWWB/WBBBWWWB/WBWWWWWB/WWBBBBBB/WWWWWWWW",
+            "to_move": "B",
+            "legal_moves": ["e1", "b2"],
+            "other_legal_moves": ["b2"],
+            "regions": [
+              {"squares": ["e1"], "black": ["e1"], "white": [], "parity": "odd"},
+              {"squares": ["b2"], "black": ["b2"], "white": ["b2"], "parity": "odd"}
+            ],
+            "region_closures": [
+              {"move": "a1", "color": "W"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["a1", "b1", "b2"],
+                "last": null
+              },
+              {
+                "squares": ["e1"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["b1", "a1", "b2"],
+          "reason": "黒 b2 が追跡元の左上を埋める。白には合法手がない。",
+          "expect": {
+            "board": "WWWW.WWB/WBBWWWWB/WBBBWWWB/WWWBBWWB/WBBBBWWB/WBWWWBWB/WWBBBBBB/WWWWWWWW",
+            "to_move": "W",
+            "legal_moves": [],
+            "other_legal_moves": ["e1"],
+            "regions": [
+              {"squares": ["e1"], "black": ["e1"], "white": [], "parity": "odd"}
+            ],
+            "region_closures": [
+              {"move": "a1", "color": "W"},
+              {"move": "b2", "color": "B"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["a1", "b1", "b2"],
+                "last": {"move": "b2", "color": "B"}
+              },
+              {
+                "squares": ["e1"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["b1", "a1", "b2", "pass"],
+          "reason": "白は強制パス。盤面と領域はそのままで黒番になる。",
+          "expect": {
+            "board": "WWWW.WWB/WBBWWWWB/WBBBWWWB/WWWBBWWB/WBBBBWWB/WBWWWBWB/WWBBBBBB/WWWWWWWW",
+            "to_move": "B",
+            "legal_moves": ["e1"],
+            "other_legal_moves": [],
+            "regions": [
+              {"squares": ["e1"], "black": ["e1"], "white": [], "parity": "odd"}
+            ],
+            "region_closures": [
+              {"move": "a1", "color": "W"},
+              {"move": "b2", "color": "B"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["a1", "b1", "b2"],
+                "last": {"move": "b2", "color": "B"}
+              },
+              {
+                "squares": ["e1"],
+                "last": null
+              }
+            ],
+            "final_move": null
+          }
+        },
+        {
+          "moves": ["b1", "a1", "b2", "pass", "e1"],
+          "reason": "黒 e1 がもう一方の領域を埋め、黒33対白31で終局する。",
+          "expect": {
+            "board": "WWWWBBBB/WBBBBBWB/WBBBBWBB/WWWBBWWB/WBBBBWWB/WBWWWBWB/WWBBBBBB/WWWWWWWW",
+            "to_move": "W",
+            "legal_moves": [],
+            "other_legal_moves": [],
+            "regions": [],
+            "region_closures": [
+              {"move": "a1", "color": "W"},
+              {"move": "b2", "color": "B"},
+              {"move": "e1", "color": "B"}
+            ],
+            "tracked_closures": [
+              {
+                "squares": ["a1", "b1", "b2"],
+                "last": {"move": "b2", "color": "B"}
+              },
+              {
+                "squares": ["e1"],
+                "last": {"move": "e1", "color": "B"}
+              }
+            ],
+            "final_move": {"move": "e1", "color": "B"}
           }
         }
       ]

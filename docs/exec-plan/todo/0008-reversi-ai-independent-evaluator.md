@@ -51,12 +51,12 @@ N/A
 1. 0062 で候補手の観測と符号診断を Playground に届けた。共有 Rust API は
    本編からも利用できる。[評価値診断](../../references/strategic-advisor-score-diagnostics.md)
    に固定局面と表示の判断材料を記録した。
-2. 0064 で開放度、フロンティア石、潜在合法手、辺形（ウィング・山・ブロック・爆弾）、
-   X/C 打ちと隅への応手を
+2. 完了（0064・0065）。開放度、フロンティア石、潜在合法手、辺形
+   （ウィング・山・ブロック・爆弾）、X/C 打ちと隅への応手、余裕手、
+   終盤の領域偶奇と手止まりを
    [手筋カタログ](../../references/reversi-ai-tactics-catalog.md) に整理した。
-   [再生用フィクスチャ](../../references/reversi-ai-tactics-fixtures.json) で適用条件と反例を再生できる。
-   余裕手、終盤の領域偶奇、手止まりの棚卸しは
-   [0065](0065-strategic-endgame-inventory.md) で進める。
+   [再生用フィクスチャ](../../references/reversi-ai-tactics-fixtures.json) で
+   適用条件・反例・終盤の全候補の完全読み値を照合できる。
    特徴の採用に進む場合は、カタログの試験設計に沿って独立局面・対局で着手の質を検証する。
 3. 重みと対局条件を固定できるプロファイルおよび再現可能なリーグを計画する。
    現行 Strategic、Novice、採用済み Trained、複数設定の Oracle を固定対戦相手にし、
