@@ -5,6 +5,51 @@ use std::process::{Command, Stdio};
 const INITIAL: &str = "...........................WB......BW...........................";
 
 #[test]
+fn bundled_profile_preserves_the_advisor_response() {
+    let settings = [
+        "--advisor-analysis",
+        "--opening-depth",
+        "2",
+        "--node-limit-only",
+        "10000",
+    ];
+    let (ok, expected) = invoke(&settings);
+    assert!(ok);
+    let mut profiled = settings.to_vec();
+    profiled.extend([
+        "--strategic-profile",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../models/strategic/baseline-v1.json"
+        ),
+    ]);
+    let (ok, actual) = invoke(&profiled);
+    assert!(ok);
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn project_cli_rejects_malformed_profiles_and_non_strategic_evaluators_at_startup() {
+    let malformed = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    let baseline = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../models/strategic/baseline-v1.json"
+    );
+    for args in [
+        vec!["--strategic-profile", malformed],
+        vec!["--evaluator", "novice", "--strategic-profile", baseline],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_reversi-ai-cli"))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
 fn maximum_match_and_advisor_settings_remain_budget_bounded() {
     for mode in ["--decision-move-phases", "--advisor-analysis"] {
         let (ok, output) = invoke(&[

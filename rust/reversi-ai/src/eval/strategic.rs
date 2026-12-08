@@ -2,16 +2,12 @@ use reversi_engine::board::Board;
 use reversi_engine::moves;
 use reversi_engine::types::Color;
 
-use super::{stable_context_fingerprint, BoardEvaluator, EvalFactors, EvalResult};
+use super::strategic_profile::{StrategicProfile, StrategicWeights};
+use super::{BoardEvaluator, EvalFactors, EvalResult};
 
 /// Hand-tuned evaluator based on known Othello strategy.
 pub struct StrategicEvaluator {
-    corner_weight: i32,
-    stability_weight: i32,
-    mobility_weight: i32,
-    edge_weight: i32,
-    parity_weight: i32,
-    piece_count_weight: i32,
+    profile: Option<StrategicProfile>,
 }
 
 impl Default for StrategicEvaluator {
@@ -22,13 +18,13 @@ impl Default for StrategicEvaluator {
 
 impl StrategicEvaluator {
     pub fn new() -> Self {
+        Self { profile: None }
+    }
+
+    /// Evaluate the existing features with the specified per-move weights.
+    pub fn with_profile(profile: StrategicProfile) -> Self {
         Self {
-            corner_weight: 100,
-            stability_weight: 20,
-            mobility_weight: 10,
-            edge_weight: 5,
-            parity_weight: 15,
-            piece_count_weight: 1,
+            profile: Some(profile),
         }
     }
 
@@ -202,8 +198,7 @@ impl StrategicEvaluator {
     }
 
     /// Evaluate piece count differential.
-    fn eval_piece_count(&self, board: &Board, color: Color) -> i32 {
-        let stone_count = board.count(Color::Black) + board.count(Color::White);
+    fn eval_piece_count(&self, board: &Board, color: Color, stone_count: u32) -> i32 {
         // Piece count only matters in endgame (>50 stones)
         if stone_count > 50 {
             board.count(color) as i32 - board.count(color.opponent()) as i32
@@ -215,20 +210,28 @@ impl StrategicEvaluator {
 
 impl BoardEvaluator for StrategicEvaluator {
     fn evaluate(&self, board: &Board, color: Color) -> EvalResult {
+        let occupied = board.count(Color::Black) + board.count(Color::White);
+        let weights = self
+            .profile
+            .as_ref()
+            .map_or(StrategicWeights::BASELINE, |profile| {
+                profile.weights(occupied)
+            });
+
         let corner = self.eval_corners(board, color);
         let stability = self.eval_stability(board, color);
         let mobility = self.eval_mobility(board, color);
         let edge = self.eval_edges(board, color);
         let parity = self.eval_parity(board, color);
-        let piece_count = self.eval_piece_count(board, color);
+        let piece_count = self.eval_piece_count(board, color, occupied);
 
         let factors = EvalFactors {
-            corner_control: corner * self.corner_weight / 30, // normalize
-            stability: stability * self.stability_weight,
-            mobility: mobility * self.mobility_weight,
-            edge_control: edge * self.edge_weight,
-            parity: parity * self.parity_weight,
-            piece_count: piece_count * self.piece_count_weight,
+            corner_control: corner * weights.corner_control / 30, // normalize
+            stability: stability * weights.stability,
+            mobility: mobility * weights.mobility,
+            edge_control: edge * weights.edge_control,
+            parity: parity * weights.parity,
+            piece_count: piece_count * weights.piece_count,
         };
 
         EvalResult {
@@ -242,23 +245,201 @@ impl BoardEvaluator for StrategicEvaluator {
     }
 
     fn context_fingerprint(&self) -> u64 {
-        stable_context_fingerprint(&[
-            0x5354_5241_5445_4749, // "STRATEGI"
-            1,                     // evaluator context version
-            self.corner_weight as i64 as u64,
-            self.stability_weight as i64 as u64,
-            self.mobility_weight as i64 as u64,
-            self.edge_weight as i64 as u64,
-            self.parity_weight as i64 as u64,
-            self.piece_count_weight as i64 as u64,
-        ])
+        self.profile.as_ref().map_or_else(
+            StrategicProfile::baseline_fingerprint,
+            StrategicProfile::fingerprint,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{AiConfig, DecisionMoveConfig};
+    use crate::eval::strategic_profile::tests::{baseline_document, BASELINE_JSON};
+    use crate::search::{SearchBudget, SearchEngine, SearchOutcome};
     use reversi_engine::types::Position;
+
+    fn sample_positions() -> Vec<Board> {
+        let mut board = Board::new();
+        let mut turn = Color::Black;
+        let mut samples = Vec::new();
+        let samples_at = [4, 23, 24, 50, 51, 63, 64];
+        loop {
+            let occupied = board.count(Color::Black) + board.count(Color::White);
+            if samples_at.contains(&occupied) {
+                samples.push(board);
+            }
+            if !moves::has_legal_move(&board, turn) {
+                turn = turn.opponent();
+            }
+            let legal = moves::legal_moves(&board, turn);
+            if legal == 0 {
+                break;
+            }
+            let position = Position::from_bit_index(legal.trailing_zeros() as u8);
+            board = moves::make_move(&board, turn, position);
+            turn = turn.opponent();
+        }
+        assert_eq!(samples.len(), samples_at.len());
+        samples
+    }
+
+    fn factor_values(factors: EvalFactors) -> [i32; 6] {
+        [
+            factors.corner_control,
+            factors.stability,
+            factors.mobility,
+            factors.edge_control,
+            factors.parity,
+            factors.piece_count,
+        ]
+    }
+
+    fn one_move_left() -> Board {
+        Board::from_string(
+            "WB.WWWWW\nWWWWWWWW\nWWWWWWWW\nWWWWWWWW\nWWWWWWWW\nWWWWWWWW\nWWWWWWWW\nWWWWWWWW",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn bundled_baseline_preserves_factors_scores_and_search() {
+        let baseline =
+            StrategicEvaluator::with_profile(StrategicProfile::from_json(BASELINE_JSON).unwrap());
+        let default = StrategicEvaluator::new();
+        assert_eq!(default.context_fingerprint(), 0x238c_c8ff_396a_d652);
+        assert_eq!(
+            baseline.context_fingerprint(),
+            default.context_fingerprint()
+        );
+
+        let mut baseline_search = SearchEngine::new();
+        let mut default_search = SearchEngine::new();
+        let settings = AiConfig::new(2, 2, 2).with_exact_solver_empty_squares(4);
+        for board in sample_positions().into_iter().chain([one_move_left()]) {
+            for color in [Color::Black, Color::White] {
+                let actual = baseline.evaluate(&board, color);
+                let expected = default.evaluate(&board, color);
+                assert_eq!(
+                    factor_values(actual.factors),
+                    factor_values(expected.factors)
+                );
+                assert_eq!(actual.score, expected.score);
+
+                let actual = baseline_search.search(&board, color, &baseline, &settings);
+                let expected = default_search.search(&board, color, &default, &settings);
+                assert_eq!(actual.outcome, expected.outcome);
+                assert_eq!(actual.pv, expected.pv);
+                assert_eq!(actual.score, expected.score);
+                assert_eq!(actual.exact, expected.exact);
+                assert_eq!(actual.nodes_searched, expected.nodes_searched);
+            }
+        }
+    }
+
+    #[test]
+    fn changed_row_applies_only_at_its_occupancy_for_both_colors() {
+        let mut document = baseline_document();
+        document["rows"][47]["parity"] = (-10_000).into();
+        let custom = StrategicEvaluator::with_profile(
+            StrategicProfile::from_json(&document.to_string()).unwrap(),
+        );
+        let default = StrategicEvaluator::new();
+        for board in sample_positions().into_iter().chain([one_move_left()]) {
+            let occupied = board.count(Color::Black) + board.count(Color::White);
+            for color in [Color::Black, Color::White] {
+                let mut expected = default.evaluate(&board, color).factors;
+                if occupied <= 50 {
+                    assert_eq!(expected.piece_count, 0);
+                } else {
+                    assert_eq!(
+                        expected.piece_count,
+                        board.count(color) as i32 - board.count(color.opponent()) as i32
+                    );
+                }
+                if occupied == 51 {
+                    assert_eq!(expected.parity, 15);
+                    expected.parity = -10_000;
+                }
+                let actual = custom.evaluate(&board, color);
+                assert_eq!(factor_values(actual.factors), factor_values(expected));
+                assert_eq!(actual.score, expected.total());
+            }
+        }
+    }
+
+    #[test]
+    fn extreme_coefficients_preserve_corner_normalization_and_score_bounds() {
+        let mut board = Board::empty();
+        for idx in [1, 6, 8, 9, 14, 15, 48, 49, 54, 55, 57, 62] {
+            board.set(Position::from_bit_index(idx), Color::Black);
+        }
+        let mut document = baseline_document();
+        for weight in [
+            "corner_control",
+            "stability",
+            "mobility",
+            "edge_control",
+            "parity",
+            "piece_count",
+        ] {
+            document["rows"][8][weight] = (-10_000).into();
+        }
+        let custom = StrategicEvaluator::with_profile(
+            StrategicProfile::from_json(&document.to_string()).unwrap(),
+        );
+        for (color, corner_expected) in [(Color::Black, 52_000), (Color::White, -52_000)] {
+            let result = custom.evaluate(&board, color);
+            assert_eq!(result.factors.corner_control, corner_expected);
+            assert!(result.score.abs() <= 2_182_000);
+        }
+    }
+
+    #[test]
+    fn profile_context_prevents_heuristic_table_reuse_and_leaves_exact_scores_unchanged() {
+        let mut document = baseline_document();
+        for row in document["rows"].as_array_mut().unwrap() {
+            row["parity"] = 10_000.into();
+        }
+        let custom = StrategicEvaluator::with_profile(
+            StrategicProfile::from_json(&document.to_string()).unwrap(),
+        );
+        let default = StrategicEvaluator::new();
+        let advisor = DecisionMoveConfig::new(2, 2, 4).unwrap();
+        assert_ne!(
+            SearchEngine::advisor_config_id(&custom, &advisor),
+            SearchEngine::advisor_config_id(&default, &advisor),
+        );
+
+        let board = Board::new();
+        let mut reused = SearchEngine::new();
+        let mut fresh = SearchEngine::new();
+        let settings = AiConfig::new(2, 2, 2).with_exact_solver_empty_squares(4);
+        let budget = SearchBudget::with_node_limit_only(10_000);
+        let baseline =
+            reused.search_with_budget(&board, Color::Black, &default, &settings, &budget);
+        let after_switch =
+            reused.search_with_budget(&board, Color::Black, &custom, &settings, &budget);
+        let expected = fresh.search_with_budget(&board, Color::Black, &custom, &settings, &budget);
+        assert_ne!(baseline.score, expected.score);
+        assert_eq!(after_switch.score, expected.score);
+        assert_eq!(after_switch.outcome, expected.outcome);
+        assert_eq!(after_switch.nodes_searched, expected.nodes_searched);
+
+        for evaluator in [&default, &custom] {
+            let exact = reused.search(&one_move_left(), Color::White, evaluator, &settings);
+            assert_eq!(exact.outcome, SearchOutcome::Move(Position::new(0, 2)));
+            assert_eq!(exact.score, Some(64));
+            assert!(exact.exact);
+            assert_eq!(
+                reused
+                    .search(&one_move_left(), Color::Black, evaluator, &settings)
+                    .outcome,
+                SearchOutcome::Pass,
+            );
+        }
+    }
 
     #[test]
     fn test_initial_position_balanced() {

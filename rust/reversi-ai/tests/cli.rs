@@ -35,6 +35,23 @@ fn run_cli_with_args<const N: usize>(input: &str, args: [&str; N]) -> std::proce
 }
 
 #[test]
+fn node_only_and_combined_budgets_bound_search() {
+    let initial = "...........................WB......BW...........................";
+    let request = format!("p1\t{initial}\tB\n");
+    let node_only = run_cli_with_args(&request, ["--node-limit-only", "10"]);
+    assert!(node_only.status.success());
+    let diagnostic = String::from_utf8(node_only.stderr).unwrap();
+    assert!(diagnostic.contains("\tnodes=10\t"), "{diagnostic}");
+    assert!(diagnostic.contains("\tcompleted_depth=1\t"), "{diagnostic}");
+
+    let combined = run_cli_with_args(&request, ["--node-limit", "10", "--time-limit-ms", "0"]);
+    assert!(combined.status.success());
+    let diagnostic = String::from_utf8(combined.stderr).unwrap();
+    assert!(diagnostic.contains("\tnodes=0\t"), "{diagnostic}");
+    assert!(diagnostic.contains("\tcompleted_depth=0\t"), "{diagnostic}");
+}
+
+#[test]
 fn cli_returns_legal_moves_and_forced_passes() {
     let initial = "...........................WB......BW...........................";
     let forced_pass = "WWW.....WWB.....WWBB....WWBBB...WB.BB...W...B...W...............";
