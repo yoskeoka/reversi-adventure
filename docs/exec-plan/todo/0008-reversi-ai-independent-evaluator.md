@@ -55,7 +55,8 @@ N/A
    X/C 打ちと隅への応手を
    [手筋カタログ](../../references/reversi-ai-tactics-catalog.md) に整理した。
    [再生用フィクスチャ](../../references/reversi-ai-tactics-fixtures.json) で適用条件と反例を再生できる。
-   余裕手、終盤の領域偶奇、手止まりの棚卸しがこの項目に残る。
+   余裕手、終盤の領域偶奇、手止まりの棚卸しは
+   [0065](0065-strategic-endgame-inventory.md) で進める。
    特徴の採用に進む場合は、カタログの試験設計に沿って独立局面・対局で着手の質を検証する。
 3. 重みと対局条件を固定できるプロファイルおよび再現可能なリーグを計画する。
    現行 Strategic、Novice、採用済み Trained、複数設定の Oracle を固定対戦相手にし、
