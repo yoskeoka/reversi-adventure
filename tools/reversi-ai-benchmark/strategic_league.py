@@ -166,8 +166,8 @@ def reference_table(options: dict, inputs: dict, search: dict, openings: list[di
     }, report.reference_positions(openings)
 
 
-def source_identity() -> dict:
-    files = {name: benchmark.digest(ROOT / name) for name in SOURCES}
+def source_identity(sources: tuple[str, ...] = SOURCES) -> dict:
+    files = {name: benchmark.digest(ROOT / name) for name in sources}
     return {"files": files, "sha256": training.digest(files)}
 
 
@@ -285,25 +285,30 @@ def validate_manifest(manifest: dict) -> None:
     require(body["producer"]["sha256"] == training.digest(body["producer"]["files"]), "source digest mismatch")
 
 
-def verify_runtime(manifest: dict) -> None:
+def verify_runtime_inputs(manifest: dict, sources: tuple[str, ...] = SOURCES) -> None:
     inputs = manifest["inputs"]
     require(host_identity() == manifest["host"], "execution host differs from prepared host")
     recorded_sources = manifest["producer"]
-    require(source_identity() == {key: recorded_sources[key] for key in ("files", "sha256")},
+    require(source_identity(sources) == {key: recorded_sources[key] for key in ("files", "sha256")},
             "league implementation source changed")
     for name in ("cli", "xot"):
         item = inputs[name]
         require(file_identity(Path(item["path"])) == {key: item[key] for key in ("path", "sha256")}, f"{name} input changed")
     require(os.access(inputs["cli"]["path"], os.X_OK), "CLI is not executable")
     for name in ("profile", "baseline"):
-        item = inputs[name]
+        item = inputs.get(name)
         if item is not None:
             require(profile_identity(Path(item["path"])) == item, f"{name} input changed")
     require(seats.trained_identity(Path(inputs["trained"]["path"])) == inputs["trained"], "Trained input changed")
     if inputs["oracle"] is not None:
         item = inputs["oracle"]
         require(seats.oracle_identity(Path(item["receipt"]["path"])) == item, "Oracle input changed")
-    require(select_xot(Path(inputs["xot"]["path"]), manifest["options"]) == manifest["allocation"], "XOT selection changed")
+
+
+def verify_runtime(manifest: dict) -> None:
+    verify_runtime_inputs(manifest)
+    require(select_xot(Path(manifest["inputs"]["xot"]["path"]), manifest["options"]) == manifest["allocation"],
+            "XOT selection changed")
 
 
 class Progress:

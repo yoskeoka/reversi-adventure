@@ -13,7 +13,6 @@ from whole_game import DIAGNOSTIC, SCORE_CONTRACT, canonical, oracle, require
 BOOTSTRAP_SEED = 66001
 BOOTSTRAP_RESAMPLES = 10_000
 SEARCH_FIELDS = ("completed_depth", "exact", "nodes", "elapsed_us", "diagnostic")
-REGRET_SEATS = ("strategic", "baseline")
 
 
 def value_digest(value: object) -> str:
@@ -124,26 +123,34 @@ def _rates(wins, draws, losses):
     return wins / total, (wins + draws / 2) / total
 
 
-def _summarize_clusters(clusters):
+def bootstrap_samples(clusters):
+    rng = random.Random(BOOTSTRAP_SEED)
+    for _ in range(BOOTSTRAP_RESAMPLES):
+        yield rng.choices(clusters, k=len(clusters))
+
+
+def percentile_interval(samples):
+    ordered = sorted(samples)
+    return [_percentile(ordered, 2.5), _percentile(ordered, 97.5)]
+
+
+def summarize_clusters(clusters, *, include_intervals=True):
     wins, draws, losses = (sum(cluster[key] for cluster in clusters) for key in range(3))
     win_rate, point_rate = _rates(wins, draws, losses)
     output = {"wins": wins, "draws": draws, "losses": losses, "completed_games": wins + draws + losses,
               "independent_openings": len(clusters), "win_rate": win_rate, "point_rate": point_rate,
               "win_interval_95": None, "point_interval_95": None}
-    if len(clusters) < 2:
+    if not include_intervals or len(clusters) < 2:
         return output
 
-    rng = random.Random(BOOTSTRAP_SEED)
     win_samples, point_samples = [], []
-    for _ in range(BOOTSTRAP_RESAMPLES):
-        sample = rng.choices(clusters, k=len(clusters))
+    for sample in bootstrap_samples(clusters):
         sample_wins, sample_draws, sample_losses = map(sum, zip(*sample))
         win, point = _rates(sample_wins, sample_draws, sample_losses)
         win_samples.append(win)
         point_samples.append(point)
     for key, samples in (("win_interval_95", win_samples), ("point_interval_95", point_samples)):
-        samples.sort()
-        output[key] = [_percentile(samples, 2.5), _percentile(samples, 97.5)]
+        output[key] = percentile_interval(samples)
     return output
 
 
@@ -178,7 +185,7 @@ def summarize(manifest, records):
             for _, results in sorted(clusters.items()):
                 outcomes = [outcome for side in color for outcome in results[side]]
                 samples.append(tuple(outcomes.count(result) for result in "WDL"))
-            summary[label] = _summarize_clusters(samples)
+            summary[label] = summarize_clusters(samples)
         summaries.append(summary)
     return {"score_contract": SCORE_CONTRACT, "saved_games": len(records),
             "total_games": len(manifest["games"]), "groups": summaries,
@@ -216,6 +223,8 @@ def _candidate_value_kind(position, reference):
 
 def _regret_result(manifest, rows):
     references = manifest["reference_seats"]
+    challenger = "candidate" if "candidate" in references else "baseline"
+    seat_names = "strategic", challenger
     positions = manifest["reference_positions"]
     require(isinstance(rows, list) and len(rows) == len(positions), "regret position count mismatch")
     tables = []
@@ -234,8 +243,8 @@ def _regret_result(manifest, rows):
         position_id = position["position_id"]
         board, side = position["board"], position["side_to_move"]
         choice = row["choices"]
-        require(isinstance(choice, dict) and set(choice) == set(REGRET_SEATS),
-                f"{position_id}: missing one baseline comparison choice")
+        require(isinstance(choice, dict) and set(choice) == set(seat_names),
+                f"{position_id}: missing a regret comparison choice")
         table = row["oracle"]
         values = {}
         for item in table["analysis"]["evaluations"]:
@@ -244,7 +253,7 @@ def _regret_result(manifest, rows):
         value_kind = _candidate_value_kind(position, table)
         result = {"position_id": position_id, "exact": value_kind == "exact",
                   "profile": table["profile"]["name"], "score_contract": SCORE_CONTRACT}
-        for name in REGRET_SEATS:
+        for name in seat_names:
             selection = choice[name]
             require(isinstance(selection, dict) and set(selection) == {"move", "search"}
                     and selection["move"] in values,
@@ -253,15 +262,29 @@ def _regret_result(manifest, rows):
             validate_search(f"regret-{position_id}-{name}", move, board, references[name], selection["search"])
             result[name] = {"move": move, "value": values[move],
                             "regret": None if value_kind == "mixed" else max(values.values()) - values[move]}
-        result["same_move"] = result["strategic"]["move"] == result["baseline"]["move"]
-        result["same_regret"] = value_kind != "mixed" and result["strategic"]["regret"] == result["baseline"]["regret"]
+        result["same_move"] = result["strategic"]["move"] == result[challenger]["move"]
+        result["same_regret"] = value_kind != "mixed" and result["strategic"]["regret"] == result[challenger]["regret"]
         summary[value_kind].append(result)
-    require(all(row["same_move"] for group in summary.values() for row in group),
-            "baseline and built-in Strategic chose different moves in the regret check")
-    return {group: {"positions": values, "count": len(values),
-                    "same_move": sum(row["same_move"] for row in values),
-                    "same_regret": sum(row["same_regret"] for row in values)}
-            for group, values in summary.items()}
+    if challenger == "baseline":
+        require(all(row["same_move"] for group in summary.values() for row in group),
+                "baseline and built-in Strategic chose different moves in the regret check")
+    result_by_kind = {}
+    for group, values in summary.items():
+        result = {"positions": values, "count": len(values),
+                  "same_move": sum(row["same_move"] for row in values),
+                  "same_regret": sum(row["same_regret"] for row in values)}
+        if challenger == "candidate":
+            result.update(changed_move=len(values) - result["same_move"],
+                          improved=None, worsened=None, mean_regret=None)
+            if group != "mixed" and values:
+                candidate = [row["candidate"]["regret"] for row in values]
+                strategic = [row["strategic"]["regret"] for row in values]
+                result.update(improved=sum(new < old for new, old in zip(candidate, strategic)),
+                              worsened=sum(new > old for new, old in zip(candidate, strategic)),
+                              mean_regret={"candidate": sum(candidate) / len(values),
+                                           "strategic": sum(strategic) / len(values)})
+        result_by_kind[group] = result
+    return result_by_kind
 
 
 def build_regret(manifest):
@@ -269,6 +292,7 @@ def build_regret(manifest):
 
     positions = manifest["reference_positions"]
     references = manifest["reference_seats"]
+    challenger = "candidate" if "candidate" in references else "baseline"
     settings = references["oracle"]
     profile = seat_oracle_profile(settings["profile"]["name"])
     tables = oracle.analyze_records(
@@ -285,7 +309,7 @@ def build_regret(manifest):
             terminal = not oracle.legal_moves(child, "B") and not oracle.legal_moves(child, "W")
             item["exact"] = terminal or item["completed_depth"] >= child.count(".")
         choices = {}
-        for name in REGRET_SEATS:
+        for name in ("strategic", challenger):
             move, search = query_cli(references[name], f"regret-{identifier}-{name}", board, side)
             choices[name] = {"move": move, "search": search}
         rows.append({"oracle": table, "choices": choices})
