@@ -27,3 +27,14 @@ raw Gitによるbranch/worktree作成は行っていない。影響は計画を�
 変更前に `rtk git fetch origin` と作成worktreeで `rtk git rebase origin/main`
 を行い、`d6a858912078e5802d2f90bd6f3d4e54fcbb2dd6`へ更新して回復した。
 作成のraw Git代替は用いていない。影響は実装前の同期と計画再読込のみ。本issueは未解決として残す。
+
+2026-12-09、対象リポジトリ直下
+`/home/yoske/src/github.com/yoskeoka/vibe-coding-workspace/reversi-adventure` で
+`ww create plan/strategic-genetic-optimization` を実行した。対象は
+`yoskeoka/reversi-adventure`。実行ファイルは `/home/linuxbrew/.linuxbrew/bin/ww`、
+version 0.5.5。作成成功を示す `Created worktree at ...` が出力された。
+期待した基点は 0066 実装 PR #360 を含む `d838a6a`、実際はローカルの
+`main` と同じ `3bd13e0` だった。`git fetch origin main` の後、
+`ww cd plan/strategic-genetic-optimization` が返した新規 worktree を
+`git merge --ff-only origin/main` で `d838a6a` に更新してから計画を編集した。
+raw Git による worktree・branch 作成は行わず、作業への影響は基点の再同期のみ。
