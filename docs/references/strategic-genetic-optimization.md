@@ -123,3 +123,17 @@ XOT は12石の盤面から始まるため、行1〜8の係数を固定する。
 - report digest `d78af1a3e2adb25e958484b42d7a6c71ec4ff89cf3bb09614a3c1c16650c1980`
 - 固定ノード棋譜の投影 `737fb5d9500e7253457c6a8ad211162dc84e248ab6f50025c85594bf50f54fab`
 - 候補の正規化 SHA-256 `26e5ff6b1b8eaba1cff54c8d45d0d52b10f368557a09ad9c795da574f2c06aae`
+
+
+## 本測定結果
+
+実行者が producer commit `c552d9fe3036e4e31a78e810497adb44b1e5bd20` で
+本測定10,272局を完了した。実行時のオフライン検証と、保存された `SHA256SUMS` の
+再照合が通過した。保存先はワークスペースの
+`.local/reversi-ai-runs/0067-measurement-c552d9f`。
+
+- manifest digest `f430ffec2f881b0d55d950674b5ffec387d1f7d454b973a462c41091a181b9e8`
+- report digest `3570a5555d7fd9f6b568a9620fd347dda0a725f3a3a10e219d89d5ebf54bdc57`
+
+共通比較で選んだ枠は `s6702-a`。独立判定の固定ノード・対現行 Strategic は
+得点率50.39%、95%区間45.12〜55.47%、基準55%。判定は `inconclusive`。
