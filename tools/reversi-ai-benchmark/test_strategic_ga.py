@@ -316,6 +316,7 @@ class StrategicGAV2LifecycleTests(unittest.TestCase):
         first, = (output / "games").glob("*.json")
         saved = first.read_bytes()
         self.assertIn("done=1 total=56 elapsed_seconds=", self.stderr.getvalue())
+        self.assertNotIn("stage=run status=completed", self.stderr.getvalue())
         self.assertEqual(v2.process(output)["run"]["done"], 1)
         self.assertFalse((output / "midpoint.json").exists())
         self.assertEqual(self.run_until_target(output)["done"], 56)

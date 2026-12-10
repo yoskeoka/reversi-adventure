@@ -136,7 +136,8 @@ class Progress:
     def enter(self, stage, generation=None, seed=None):
         context = stage, generation, seed
         if self.context != context:
-            self.emit("status=completed")
+            if self.context[0] != "run":
+                self.emit("status=completed")
             self.context = context
             self.emit("status=started")
 
