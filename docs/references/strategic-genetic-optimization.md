@@ -1,10 +1,11 @@
 # Strategic 評価器の遺伝的アルゴリズムによる重み調整
 
-[Strategic プロファイルリーグ](strategic-profile-league.md)の対局と棋譜検証を使い、既存の
-6特徴 × 着手1〜60の整数係数を調整する。XOT の調整用局面で世代を更新し、固定相手方式 A と
-候補同士の総当たり方式 B を同じ局数で比較する。両方式の選抜枠を共通の固定相手に当て、
-最高順位の1候補を固定して独立判定に進む。係数と判定の契約は
-[Strategic プロファイルの遺伝的アルゴリズム](../specs/reversi-ai.md#strategic-プロファイルの遺伝的アルゴリズム)を参照。
+[Strategic プロファイルリーグ](strategic-profile-league.md)の対局と棋譜検証を使って整数係数を
+調整する。v2（0069）は24特徴 × 12区間を候補総当たりで調整し、標準初期盤と XOT を同数の
+先後ペアで使う。v1（0067）は6特徴 × 着手1〜60を対象に、固定相手方式 A と候補総当たり方式 B を
+比較した。係数・対局・判定の契約はそれぞれの仕様を参照。
+[v2 の仕様](../specs/reversi-ai.md#strategic-v2-プロファイルの遺伝的アルゴリズム)
+[v1 の仕様](../specs/reversi-ai.md#strategic-プロファイルの遺伝的アルゴリズム)
 
 ## 12 区間プロファイルで手動調整を始める
 
@@ -52,11 +53,103 @@ cat "$tuning_dir/trial.moves.tsv"
 ```
 
 `*.moves.tsv` に選択手、`*.features.tsv` に特徴の値・係数・寄与と探索深さ・ノード数を保存する。
-試行の結果は固定局面での診断に使う。対局による自動調整は親計画
-[0008 の項目4](../exec-plan/todo/0008-reversi-ai-independent-evaluator.md#段階と比較案)に沿って
-次の実行計画を作る。下記の0067の操作は既存6特徴 × 60行の測定を再現する。
+試行の結果は固定局面での診断に使う。対局による自動調整には v2 の操作を使う。
+
+## v2 の本測定
+
+リポジトリルートで実行する。Egaroucid 7.8.1 の検証済み receipt の絶対パスを
+`ga_receipt` に設定する。新たに用意する場合は
+`python3 tools/reversi-ai-oracle/oracle.py prepare-runtime --output-dir DIR`
+で生成した `runtime.json` を使う。ランごとに新しい出力先を選ぶ。再開・延長・判定・検証の
+ために準備時のリリース CLI、モデル、局面データ、Oracle リソース、実行ソースを保持する。
+
+```bash
+export ga_receipt=/absolute/path/to/runtime.json
+export ga_out=/absolute/path/to/0069-measurement-v2
+ga_tool=tools/reversi-ai-benchmark/strategic_ga.py
+cargo build --release -p reversi-ai --bin reversi-ai-cli
+python3 "$ga_tool" prepare --preset measurement-v2 --output "$ga_out" \
+  --cli target/release/reversi-ai-cli --cli-source-commit "$(git rev-parse HEAD)" \
+  --oracle-runtime-receipt "$ga_receipt"
+```
+
+次のコマンドを1区切りずつ実行する。1回で最大512局を保存する。第5世代の全シードが
+完了すると一時停止するので、`midpoint.json` の対第1世代・対前世代の伸び、収束診断、
+対現行 Strategic の成績を確認してから、同じコマンドで第6世代に進む。既定の目標は第10世代。
+初回の目標を変える場合は準備時に `--target-generation N` を指定する。
+中断後も同じ出力先で続けられる。stderr の `done` は保存済み局数、`total` は目標世代までの
+予定局数。独立判定の進捗は割り当てたブロックの局数を表示する。
+
+```bash
+python3 "$ga_tool" run --output "$ga_out" --max-games 512
+```
+
+| 節目 | 調整・世代比較・足切りの累計 | 独立判定の1候補あたり |
+| --- | ---: | ---: |
+| 第5世代 | 3,264 | 1,024 |
+| 第10世代 | 6,912 | 1,024 |
+| 第15世代 | 10,560 | 1,024 |
+
+第10世代までの調整と独立判定1回で計7,936局。第5世代を中間停止として迎えた場合は
+中間報告と足切りまで行う。第10世代が完了し候補が足切りを通過したら、独立判定を明示的に
+開始する。1区切りずつ同じコマンドで完了まで進める。標準と XOT を各256ペア使い、Oracle の
+固定局面解析は局数に含めない。
+
+```bash
+python3 "$ga_tool" judge --output "$ga_out" --target-generation 10 --max-games 512
+```
+
+さらに調整すると決めた場合は、第10世代の目標完了後に第15世代まで延長できる。
+`extend` は次の目標を記録する。続く `run` を区切りごとに実行すると、第11〜15世代に
+3,648局を追加する。第15世代の目標完了後は、第15世代を指定して判定できる。
+
+```bash
+python3 "$ga_tool" extend --output "$ga_out" --target-generation 15
+python3 "$ga_tool" run --output "$ga_out" --max-games 512
+# 第15世代完了後
+python3 "$ga_tool" judge --output "$ga_out" --target-generation 15 --max-games 512
+```
+
+延長後も、元の目標世代を指定して中断した判定を再開できる。候補が同じなら既存の判定を
+参照し、別の候補なら次の未使用ブロックを使う。判定の区間と採用条件を確認した後、CLI の
+既定値に反映するかは別途判断する。
+
+```bash
+python3 "$ga_tool" verify --output "$ga_out"
+(
+  set -euo pipefail
+  cd "$ga_out"
+  find . -type f -name '*.json' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+  sha256sum --quiet -c SHA256SUMS
+)
+```
+
+`verify` はエンジンを起動せず、保存済み局と成果物を凍結条件から再計算する。
+`manifest.json` に入力と初回目標、`extensions/` に延長履歴、`profiles/` に係数、
+`generations/` に世代結果、`milestones/` に足切りと収束の診断、`targets/` に目標の
+完了結果を保存する。`games/` の棋譜には全合法手の解析と着手抽選の根拠が入る。
+判定ブロックの予約、採用条件の結果、Oracle 診断は `judgments/` で確認できる。
+測定終了時に作った `SHA256SUMS` とともに、出力先全体を保存する。後日照合する場合は
+出力先で `sha256sum --quiet -c SHA256SUMS` を実行する。
+
+### v2 の小規模試験
+
+別の出力先で準備時に `--preset smoke-v2` を指定する。探索条件は本測定と共通。
+`run --max-games 1` で1局を保存してから `run` で再開すると、第2世代までに56局を保存する。
+足切り通過時は `judge --max-games 1`、次いで `judge` で判定の8局を完了できる。
+最後に `verify` を実行する。小規模試験の判定は動作確認に使う。
+
+0069 の実装検証では、リリース CLI と Egaroucid 7.8.1 の検証済み receipt を使った。
+1局で停止して再開し、第2世代までの候補総当たり48局、世代比較4局、足切り4局を完了した。
+`verify` と69件の JSON 成果物の SHA-256 照合に合格した。足切りは0勝0分4敗で判定対象なし。
+判定の8局、途中再開、同一候補での判定の再利用、
+別候補での第2ブロック確保、ブロック枯渇は決定的なフィクスチャで検証した。
+Oracle の診断経路は別途、標準・小規模試験の世代比較 XOT・終盤の固定参照局面で実行し、
+ヒューリスティック2件と完全読み1件をオフラインで照合した。
 
 ## 本測定の操作
+
+以下は v1（0067）の測定を再現する操作。
 
 リポジトリルートで実行する。検証済み Egaroucid 7.8.1 の receipt が必要。
 既存の receipt を使うか、`python3 tools/reversi-ai-oracle/oracle.py prepare-runtime --output-dir DIR`

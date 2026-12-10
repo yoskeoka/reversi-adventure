@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import subprocess
@@ -10,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from whole_game import BenchmarkError, CACHE_POLICY, DIAGNOSTIC, SCORE_IDENTITY, digest, oracle, require
+from whole_game import BenchmarkError, CACHE_POLICY, DIAGNOSTIC, SCORE_CONTRACT, SCORE_IDENTITY, digest, oracle, require
 
 ROOT = Path(__file__).resolve().parents[2]
 TRAINED = ROOT / "models/trained/0019-20261020-02.json"
@@ -31,6 +32,9 @@ SMOKE_ORACLE = {
 PLAYGROUND_SERVER = "tools/reversi-ai-playground/server/session.mjs"
 PLAYGROUND_FORM = "tools/reversi-ai-playground/web/src/main.ts"
 NOVICE_SEED = 12345
+V2_SELECTION = "strategic-ga-v2"
+V2_ANALYSIS = "--strategic-ga-analysis-v2"
+FEATURE_TRACE = "--trace-strategic-features"
 
 
 def trained_identity(path: Path = TRAINED) -> dict:
@@ -157,6 +161,136 @@ def seat_settings(operation: str, seat: str, inputs: dict, search: dict) -> dict
             "seed": NOVICE_SEED if seat == "novice" else None}
 
 
+def v2_seat_settings(seat: str, inputs: dict, search: dict) -> dict:
+    require(seat in ("candidate", "strategic"), f"invalid v2 Strategic seat: {seat!r}")
+    settings = seat_settings("fixed", seat, inputs, search)
+    argv = settings["argv"]
+    endgame = argv.index("--endgame-depth", 2)
+    del argv[endgame:endgame + 2]
+    argv.extend(["--advisor-analysis", V2_ANALYSIS])
+    if seat == "candidate":
+        argv.append(FEATURE_TRACE)
+    return settings
+
+
+def _draw_v2(selection: dict, side: str, occupied_moves: int, bound: int) -> tuple[int, int]:
+    prefix = f"{V2_SELECTION}:{selection['partition']}:{selection['pair_seed']}:{side}:{occupied_moves}"
+    upper = 1 << 256
+    limit = upper - upper % bound
+    counter = 0
+    while True:
+        value = int.from_bytes(hashlib.sha256(f"{prefix}:{counter}".encode("ascii")).digest(), "big")
+        if value < limit:
+            return value % bound, counter
+        counter += 1
+
+
+def select_v2_move(analysis: dict, legal, selection: dict, side: str, occupied_moves: int) -> tuple[str, dict]:
+    """Replay the experiment's decision from complete root values."""
+    require(selection["version"] == V2_SELECTION and type(selection["pair_seed"]) is int
+            and 0 <= selection["pair_seed"] < 1 << 256 and ":" not in selection["partition"],
+            "invalid v2 selection identity")
+    scores = analysis["scores"]
+    depth = analysis["completed_depth"]
+    selected = analysis["selected_move"]
+    require(type(depth) is int and depth >= 0 and type(analysis["exact"]) is bool,
+            "invalid v2 analysis depth or exactness")
+    require(isinstance(scores, list) and all(isinstance(row, dict) and isinstance(row.get("move"), str)
+                                            for row in scores), "invalid v2 candidate list")
+    require(len(scores) == len(legal) and {row["move"] for row in scores} == set(legal),
+            "incomplete or illegal v2 candidate list")
+    decision = {"candidates": [], "reason": analysis["outcome"], "draw_index": None,
+                "draw_counter": None, "best_value": None, "selected_gap": None}
+    if not legal:
+        require(analysis["outcome"] in ("pass", "game_over") and selected is None
+                and depth == 0 and not analysis["exact"], "invalid v2 pass or terminal analysis")
+        return "pass", decision
+    require(analysis["outcome"] == "move" and selected in legal and depth > 0,
+            "incomplete v2 root decision")
+    require(all(type(row.get("value")) is int and -(1 << 31) <= row["value"] < 1 << 31
+                and type(row.get("completed_depth")) is int and type(row.get("exact")) is bool
+                and (row["completed_depth"] == depth or row["exact"] and row["completed_depth"] == 1)
+                for row in scores), "v2 candidate has an invalid value, depth or exactness")
+    exact_count = sum(row["exact"] for row in scores)
+    require(analysis["exact"] == (exact_count == len(scores)), "v2 exact summary does not match candidates")
+    if 0 < exact_count < len(scores):
+        decision["reason"] = "mixed"
+        return selected, decision
+    best = max(row["value"] for row in scores)
+    decision["best_value"] = best
+    if len(legal) == 1:
+        decision.update(reason="forced", candidates=[selected], selected_gap=0)
+        return selected, decision
+    decision["reason"] = "exact" if exact_count else "heuristic"
+    ordered = sorted(scores, key=lambda row: (row["move"][1], row["move"][0]))
+    window = 0 if exact_count else max(10, abs(best))
+    eligible = [row for row in ordered if 10 * (best - row["value"]) <= window]
+    index, counter = _draw_v2(selection, side, occupied_moves, len(eligible))
+    chosen = eligible[index]
+    decision.update(candidates=[row["move"] for row in eligible],
+                    draw_index=index, draw_counter=counter, selected_gap=best - chosen["value"])
+    return chosen["move"], decision
+
+
+def _validate_v2_analysis(search: dict, settings: dict, identifier: str, board: str, side: str) -> None:
+    require(isinstance(search, dict) and search.get("schema_version") == 2
+            and search.get("score_contract") == SCORE_CONTRACT
+            and (search.get("position_id"), search.get("board"), search.get("side")) == (identifier, board, side)
+            and isinstance(search.get("config_id"), str) and search["config_id"].startswith("project-ai-advisor-v2:"),
+            f"v2 CLI analysis identity mismatch at {identifier}")
+    require(type(search.get("nodes")) is int and 0 <= search["nodes"] <= settings["budget"]["node_limit"]
+            and type(search.get("elapsed_us")) is int and search["elapsed_us"] >= 0,
+            f"v2 CLI search telemetry mismatch at {identifier}")
+    config = settings["search_config"]
+    empty = board.count(".")
+    if search["outcome"] == "move":
+        depth = search["completed_depth"]
+        require(type(depth) is int, f"invalid v2 completed depth at {identifier}")
+        if empty <= config["exact_solver_empty_squares"]:
+            require(search["exact"] and depth == empty, f"v2 exact search did not finish at {identifier}")
+        else:
+            require(0 < depth <= config["opening_depth"], f"v2 completed depth exceeds limit at {identifier}")
+    else:
+        outcome = "pass" if oracle.legal_moves(board, oracle.other(side)) else "game_over"
+        require(search["outcome"] == outcome and search["nodes"] == 0, f"invalid v2 no-move response at {identifier}")
+
+
+def _validate_feature_trace(search: dict, traced: bool) -> None:
+    trace = search["feature_trace"]
+    if not traced:
+        require(trace is None, "unexpected v2 feature trace")
+        return
+    fields = ("position_id", "outcome", "completed_depth", "nodes", "exact")
+    require(isinstance(trace, dict) and all(trace.get(key) == search[key] for key in fields)
+            and trace.get("selected") == search["selected_move"], "v2 feature trace identity mismatch")
+    by_move = {row["move"]: row for row in search["scores"]}
+    selected_score = by_move[trace["selected"]]["value"] if trace["selected"] is not None else None
+    require(trace["score"] == selected_score, "v2 feature trace selected score mismatch")
+    candidates = trace["candidates"]
+    require(len(candidates) == len(by_move) and {row["move"] for row in candidates} == set(by_move)
+            and trace["comparison_complete"] == bool(by_move), "v2 feature trace candidate mismatch")
+    for row in candidates:
+        score = by_move[row["move"]]
+        require(all(row[name] == score[name] for name in ("value", "completed_depth", "exact"))
+                and row["base_value"] + row["adjustment"] == row["value"]
+                and row["adjustment"] == (0 if row["exact"] else row["features"]["total"]),
+                "v2 feature trace score mismatch")
+
+
+def verify_v2_step(game: dict, step: dict, board: str, side: str, identifier: str) -> None:
+    """Validate frozen settings and replay a saved v2 decision offline."""
+    require((step.get("id"), step.get("board"), step.get("side")) == (identifier, board, side),
+            f"v2 step identity mismatch at {identifier}")
+    settings = game["seats"][side]
+    search = step["search"]
+    _validate_v2_analysis(search, settings, identifier, board, side)
+    legal = oracle.legal_moves(board, side)
+    move, selected = select_v2_move(search, legal, game["selection"], side, 60 - board.count("."))
+    _validate_feature_trace(search, FEATURE_TRACE in settings["argv"])
+    require(step.get("move") == move and step.get("selection") == selected,
+            f"saved v2 decision differs from replay at {identifier}")
+
+
 def empty_search() -> dict:
     return {"completed_depth": None, "exact": None, "nodes": None,
             "elapsed_us": None, "diagnostic": None}
@@ -203,6 +337,36 @@ class CliSeat:
         return move, {"elapsed_us": int(diagnostic[2]), "nodes": int(diagnostic[3]),
                       "exact": diagnostic[4] == "true", "completed_depth": int(diagnostic[6]),
                       "diagnostic": lines[0]}
+
+
+    def choose_v2(self, identifier: str, board: str, side: str, selection: dict, settings: dict) -> tuple[str, dict, dict]:
+        try:
+            answer = self.request(f"{identifier}\t{board}\t{side}")
+        except (oracle.OracleError, OSError) as error:
+            detail = os.pread(self.stderr.fileno(), 4096, self.diagnostic_offset).decode("ascii", errors="replace")
+            raise BenchmarkError(f"v2 analysis failed: {error}; {detail.strip()}") from error
+        try:
+            search = json.loads(answer)
+        except json.JSONDecodeError as error:
+            raise BenchmarkError(f"invalid v2 CLI JSON at {identifier}") from error
+        _validate_v2_analysis(search, settings, identifier, board, side)
+        legal = oracle.legal_moves(board, side)
+        move, selected = select_v2_move(search, legal, selection, side, 60 - board.count("."))
+        available = os.fstat(self.stderr.fileno()).st_size - self.diagnostic_offset
+        require(0 <= available <= 256 * 1024, f"v2 CLI diagnostics too long at {identifier}")
+        search["feature_trace"] = None
+        if available:
+            prefix = b"strategic_features_v1\t"
+            raw = os.pread(self.stderr.fileno(), available, self.diagnostic_offset)
+            self.diagnostic_offset += len(raw)
+            require(raw.startswith(prefix) and raw.count(b"\n") == 1,
+                    f"unexpected v2 CLI diagnostics at {identifier}")
+            try:
+                search["feature_trace"] = json.loads(raw[len(prefix):])
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                raise BenchmarkError(f"invalid v2 feature trace at {identifier}") from error
+        _validate_feature_trace(search, FEATURE_TRACE in settings["argv"])
+        return move, search, selected
 
 
 def finish_process(process, timeout: int, label: str) -> None:
@@ -291,15 +455,24 @@ def query_cli(settings: dict, identifier: str, board: str, side: str) -> tuple[s
         return move, telemetry
 
 
+def query_cli_v2(settings: dict, identifier: str, board: str, side: str,
+                 selection: dict) -> tuple[str, dict, dict]:
+    with cli_session(settings) as seat:
+        seat.reset(identifier)
+        return seat.choose_v2(identifier, board, side, selection, settings)
+
+
 def play_game(game: dict) -> list[dict]:
     opening = game["opening"]
     board, side = opening["board"], opening["side"]
     steps = []
+    selection = game.get("selection")
     with contextlib.ExitStack() as stack:
         cli_seats, gtp_seats = {}, {}
         for color in ("B", "W"):
             settings = game["seats"][color]
             if settings["kind"] == "oracle":
+                require(selection is None, "version 2 selection requires project CLI seats")
                 seat = stack.enter_context(gtp_session(settings))
                 initialize_gtp(seat, opening)
                 gtp_seats[color] = seat
@@ -315,7 +488,10 @@ def play_game(game: dict) -> list[dict]:
             require(len(steps) < 120, f"game exceeded 120 decisions: {game['id']}")
             identifier = f"{game['id']}-turn{len(steps)}"
             started = time.monotonic_ns()
-            if side in cli_seats:
+            if selection is not None:
+                move, search, selected = cli_seats[side].choose_v2(
+                    identifier, board, side, selection, game["seats"][side])
+            elif side in cli_seats:
                 move, search = cli_seats[side].choose(identifier, board, side)
             else:
                 search = empty_search()
@@ -335,6 +511,8 @@ def play_game(game: dict) -> list[dict]:
                     gtp_play(seat, side, move)
             steps.append({"id": identifier, "board": board, "side": side, "move": move,
                           "search": search, "decision_elapsed_ns": elapsed})
+            if selection is not None:
+                steps[-1]["selection"] = selected
             if move != "pass":
                 board = oracle.apply_move(board, side, move)
             side = other

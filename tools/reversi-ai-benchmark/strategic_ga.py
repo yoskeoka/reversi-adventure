@@ -402,15 +402,19 @@ def process(output: Path, progress: Progress | None = None, max_games: int | Non
 def parser() -> argparse.ArgumentParser:
     command = argparse.ArgumentParser(description=__doc__)
     sub = command.add_subparsers(dest="action", required=True)
-    for action in ("prepare", "run", "verify"):
+    for action in ("prepare", "run", "verify", "extend", "judge"):
         sub.add_parser(action).add_argument("--output", type=Path, required=True)
     plan, play = sub.choices["prepare"], sub.choices["run"]
     plan.add_argument("--cli", type=Path, required=True)
     plan.add_argument("--cli-source-commit", help="optional operator claim of the CLI build commit")
     plan.add_argument("--oracle-runtime-receipt", type=Path, required=True)
-    plan.add_argument("--preset", choices=tuple(EXPECTED_GAMES), required=True)
-    play.add_argument("--max-games", type=training.positive_interval)
-    play.add_argument("--progress-every", type=training.positive_interval, default=16)
+    plan.add_argument("--preset", choices=(*EXPECTED_GAMES, "smoke-v2", "measurement-v2"), required=True)
+    for bounded in (play, sub.choices["judge"]):
+        bounded.add_argument("--max-games", type=training.positive_interval)
+        bounded.add_argument("--progress-every", type=training.positive_interval, default=16)
+    for targeted in ("prepare", "extend", "judge"):
+        sub.choices[targeted].add_argument("--target-generation", type=training.positive_interval,
+                                           required=targeted == "extend")
     return command
 
 
@@ -418,10 +422,22 @@ def main() -> int:
     args = parser().parse_args()
     try:
         if args.action == "prepare":
-            result = prepare(args)
+            if args.preset in EXPECTED_GAMES:
+                require(args.target_generation is None, "--target-generation requires a v2 preset")
+                result = prepare(args)
+            else:
+                import strategic_ga_v2
+                result = strategic_ga_v2.prepare(args)
+        elif benchmark.read_canonical(args.output / "manifest.json").get("version") == "strategic-ga-v2":
+            import strategic_ga_v2
+            result = strategic_ga_v2.process(
+                args.output, args.action, target_generation=getattr(args, "target_generation", None),
+                max_games=getattr(args, "max_games", None), progress_every=getattr(args, "progress_every", 16),
+            )
         elif args.action == "run":
             result = process(args.output, Progress(args.progress_every), args.max_games)
         else:
+            require(args.action == "verify", f"{args.action} requires a v2 manifest")
             result = process(args.output)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f"strategic-ga: {error}", file=sys.stderr)

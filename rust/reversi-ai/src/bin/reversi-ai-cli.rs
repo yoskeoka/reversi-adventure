@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 fn usage() -> &'static str {
     "usage: reversi-ai-cli [--evaluator strategic|novice|trained|trained-table32|trained-table32-partial] [--strategic-profile PATH] [--trained-artifact PATH] [--fallback-artifact PATH] [--opening-depth N] \
 --midgame-depth N --endgame-depth N [--exact-solver-empty-squares N] \
-[--profile strong-engine-hcap-v1] [--time-limit-ms N] [--node-limit N] [--node-limit-only N] [--unbounded-search] [--exact-cache-scope turn|game] [--trace-table32-phases] [--trace-strategic-features] (default cache scope: turn; explicit game is diagnostic only)\n\nadvisor mode: --advisor-analysis [--print-advisor-config-id] --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\ndecision-move match mode: --decision-move-phases --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\nstdin/stdout protocol: position_id<TAB>64-char-board<TAB>B|W -> position_id<TAB>move|pass (advisor: JSON v2)\n\nXOT opening mode: --xot-opening [large|small]"
+[--profile strong-engine-hcap-v1] [--time-limit-ms N] [--node-limit N] [--node-limit-only N] [--unbounded-search] [--exact-cache-scope turn|game] [--trace-table32-phases] [--trace-strategic-features] (default cache scope: turn; explicit game is diagnostic only)\n\nadvisor mode: --advisor-analysis [--print-advisor-config-id | --strategic-ga-analysis-v2] --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\ndecision-move match mode: --decision-move-phases --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\nstdin/stdout protocol: position_id<TAB>64-char-board<TAB>B|W -> position_id<TAB>move|pass (advisor: JSON v2)\n\nXOT opening mode: --xot-opening [large|small]"
 }
 
 fn parse_u8(value: &str, option: &str) -> Result<u8, String> {
@@ -59,6 +59,7 @@ struct CliArgs {
     advisor_config: Option<DecisionMoveConfig>,
     decision_move_config: Option<DecisionMoveConfig>,
     print_advisor_config_id: bool,
+    strategic_ga_analysis: bool,
     exact_cache_scope: String,
     trace_table32_phases: bool,
     trace_strategic_features: bool,
@@ -84,6 +85,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
     let mut has_endgame_depth = false;
     let mut advisor_analysis = false;
     let mut print_advisor_config_id = false;
+    let mut strategic_ga_analysis = false;
     let mut decision_move_phases = false;
     let mut trained_artifact = None;
     let mut fallback_artifact = None;
@@ -141,6 +143,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
             "--profile" => profile = Some(value()?),
             "--advisor-analysis" => advisor_analysis = true,
             "--print-advisor-config-id" => print_advisor_config_id = true,
+            "--strategic-ga-analysis-v2" => strategic_ga_analysis = true,
             "--decision-move-phases" => decision_move_phases = true,
             _ => return Err(format!("unknown option {option}\n{}", usage())),
         }
@@ -213,6 +216,15 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
     if print_advisor_config_id && !advisor_analysis {
         return Err("--print-advisor-config-id requires --advisor-analysis".into());
     }
+    if strategic_ga_analysis
+        && (!advisor_analysis
+            || print_advisor_config_id
+            || evaluator != "strategic"
+            || node_limit_only.is_none()
+            || opening_depth != midgame_depth)
+    {
+        return Err("--strategic-ga-analysis-v2 requires Strategic advisor input, uniform depth and --node-limit-only".into());
+    }
     if decision_move_phases && (advisor_analysis || profile.is_some() || has_endgame_depth) {
         return Err(
             "--decision-move-phases does not accept --advisor-analysis, --profile, or --endgame-depth"
@@ -247,6 +259,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
         advisor_config,
         decision_move_config,
         print_advisor_config_id,
+        strategic_ga_analysis,
         exact_cache_scope,
         trace_table32_phases,
         trace_strategic_features,
@@ -564,8 +577,21 @@ fn main() -> Result<(), String> {
         let color = parse_color(fields[2])?;
         let budget = search_budget(&args);
         if let Some(config) = &args.advisor_config {
-            let analysis =
-                engine.analyze_with_budget(&board, color, evaluator.as_ref(), config, &budget)?;
+            let decision_started = Instant::now();
+            let analysis = if args.strategic_ga_analysis {
+                engine
+                    .analyze_same_depth_with_budget(
+                        &board,
+                        color,
+                        evaluator.as_ref(),
+                        config,
+                        &budget,
+                    )
+                    .map_err(|error| format!("{}: {error}", fields[0]))?
+            } else {
+                engine.analyze_with_budget(&board, color, evaluator.as_ref(), config, &budget)?
+            };
+            let elapsed_us = decision_started.elapsed().as_micros();
             let outcome = match analysis.outcome {
                 SearchOutcome::Move(_) => "move",
                 SearchOutcome::Pass => "pass",
@@ -599,9 +625,16 @@ fn main() -> Result<(), String> {
                 })
                 .collect::<Result<Vec<_>, &str>>()?;
             if args.trace_strategic_features {
-                let best = analysis.scores.iter().max_by_key(|score| {
-                    (score.value, std::cmp::Reverse(score.position.bit_index()))
-                });
+                let best = if args.strategic_ga_analysis {
+                    analysis
+                        .scores
+                        .iter()
+                        .find(|score| analysis.outcome == SearchOutcome::Move(score.position))
+                } else {
+                    analysis.scores.iter().max_by_key(|score| {
+                        (score.value, std::cmp::Reverse(score.position.bit_index()))
+                    })
+                };
                 trace_strategic_features(
                     evaluator.as_ref(),
                     fields[0],
@@ -619,12 +652,23 @@ fn main() -> Result<(), String> {
                     },
                 );
             }
-            let response = serde_json::json!({
+            let mut response = serde_json::json!({
                 "schema_version": 2, "score_contract": reversi_ai::search::SCORE_CONTRACT, "position_id": fields[0], "board": fields[1],
                 "side": fields[2], "config_id": analysis.config_id, "outcome": outcome,
                 "completed_depth": analysis.completed_depth, "exact": analysis.exact,
                 "scores": scores,
             });
+            if args.strategic_ga_analysis {
+                response["selected_move"] = serde_json::json!(match analysis.outcome {
+                    SearchOutcome::Move(position) => Some(move_name(position)),
+                    SearchOutcome::Pass | SearchOutcome::GameOver => None,
+                });
+                response["nodes"] = serde_json::json!(analysis.nodes_searched);
+                response["elapsed_us"] = serde_json::json!(elapsed_us);
+                io::stderr()
+                    .flush()
+                    .map_err(|error| format!("stderr: {error}"))?;
+            }
             writeln!(stdout, "{response}").map_err(|error| format!("stdout: {error}"))?;
             stdout.flush().map_err(|error| format!("stdout: {error}"))?;
             continue;
@@ -739,6 +783,29 @@ mod tests {
             .concat()
         )
         .is_err());
+    }
+
+    #[test]
+    fn ga_analysis_requires_uniform_fixed_node_strategic_advisor_input() {
+        let options = [
+            "--strategic-ga-analysis-v2",
+            "--advisor-analysis",
+            "--opening-depth",
+            "4",
+            "--node-limit-only",
+            "10000",
+        ];
+        assert!(args(&options).unwrap().strategic_ga_analysis);
+        assert!(!args(&options[1..]).unwrap().strategic_ga_analysis);
+        assert!(args(&options[..4]).is_err());
+        for conflicting in [
+            &["--evaluator", "novice"][..],
+            &["--midgame-depth", "3"],
+            &["--print-advisor-config-id"],
+            &["--exact-cache-scope", "game"],
+        ] {
+            assert!(args(&[&options[..], conflicting].concat()).is_err());
+        }
     }
 
     #[test]
