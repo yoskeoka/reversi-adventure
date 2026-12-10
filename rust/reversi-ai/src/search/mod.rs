@@ -25,6 +25,8 @@ pub struct SearchResult {
     pub score: Option<i32>,
     pub pv: Vec<Position>,
     pub leaf_eval: Option<EvalResult>,
+    /// Comparable root scores, available when candidate terms use all-move search.
+    pub root_scores: Vec<AnalysisScore>,
     pub completed_depth: u8,
     pub nodes_searched: u64,
     pub elapsed: Duration,
@@ -45,6 +47,8 @@ pub enum SearchOutcome {
 pub struct AnalysisScore {
     pub position: Position,
     pub value: i32,
+    /// The root-only term included in value. Exact scores have zero adjustment.
+    pub adjustment: i32,
     pub completed_depth: u8,
     pub exact: bool,
 }
@@ -55,6 +59,7 @@ pub struct AnalysisResult {
     pub completed_depth: u8,
     pub exact: bool,
     pub scores: Vec<AnalysisScore>,
+    pub nodes_searched: u64,
     pub config_id: String,
 }
 
@@ -166,6 +171,16 @@ fn advisor_identity<E: BoardEvaluator + ?Sized>(
     )
 }
 
+fn tt_context(fingerprint: u64, compare_candidates: bool) -> u64 {
+    if compare_candidates {
+        // The legacy path can retain values computed with deeper cache hits.
+        // Those entries are incompatible with same-depth root comparisons.
+        stable_context_fingerprint(&[fingerprint, 0x5341_4d45_4450_5448])
+    } else {
+        fingerprint
+    }
+}
+
 impl SearchEngine {
     /// Return the exact identity emitted by advisor analysis for these settings.
     pub fn advisor_config_id<E: BoardEvaluator + ?Sized>(
@@ -186,6 +201,10 @@ impl SearchEngine {
         // Suspend reuse across decisions while retaining reuse within this call.
         self.exact_table.clear();
         let (fingerprint, config_id) = advisor_identity(evaluator, config);
+        let empty = board.empty_cells().count_ones();
+        let exact_search = empty <= config.exact_solver_empty_squares;
+        let compare_candidates = !exact_search && evaluator.has_candidate_terms(board);
+        let fingerprint = tt_context(fingerprint, compare_candidates);
         if self.context_fingerprint != Some(fingerprint) {
             self.tt.clear();
             self.context_fingerprint = Some(fingerprint);
@@ -202,31 +221,44 @@ impl SearchEngine {
                 completed_depth: 0,
                 exact: false,
                 scores: Vec::new(),
+                nodes_searched: 0,
                 config_id,
             });
         }
-        let empty = board.empty_cells().count_ones();
-        let (completed_depth, scores) = if empty <= config.exact_solver_empty_squares {
+        let (completed_depth, scores, nodes_searched) = if exact_search {
             let mut nodes = 0;
             let mut solver = EndgameSolver::new(&self.zobrist, &mut self.exact_table, &mut nodes);
             let scores = solver.analyze_all(board, color, budget).map_err(|_| {
                 "advisor exact analysis did not complete all legal moves".to_string()
             })?;
-            (empty as u8, scores)
+            (empty as u8, scores, nodes)
         } else {
             let stones = board.count(Color::Black) + board.count(Color::White);
             let depth = config.depth_for_stones(stones);
             let mut search = Negascout::new(evaluator, &mut self.tt, &self.zobrist);
-            search
+            if compare_candidates {
+                search = search.with_candidate_terms();
+            }
+            let (completed_depth, scores) = search
                 .analyze_all(board, color, depth, budget)
-                .map_err(|_| "advisor analysis did not complete a full depth".to_string())?
+                .map_err(|_| "advisor analysis did not complete a full depth".to_string())?;
+            (completed_depth, scores, search.nodes_searched())
         };
         let exact = scores.iter().all(|score| score.exact);
+        let selected = if compare_candidates {
+            scores
+                .iter()
+                .max_by_key(|score| (score.value, std::cmp::Reverse(score.position.bit_index())))
+                .expect("at least one candidate in completed analysis")
+        } else {
+            &scores[0]
+        };
         Ok(AnalysisResult {
-            outcome: SearchOutcome::Move(scores[0].position),
+            outcome: SearchOutcome::Move(selected.position),
             completed_depth,
             exact,
             scores,
+            nodes_searched,
             config_id,
         })
     }
@@ -264,7 +296,12 @@ impl SearchEngine {
         if !self.diagnostic_game_exact_cache {
             self.exact_table.clear();
         }
-        let context_fingerprint = search_context_fingerprint(evaluator, config);
+        let exact_search = board.empty_cells().count_ones() <= config.exact_solver_empty_squares;
+        let compare_candidates = !exact_search && evaluator.has_candidate_terms(board);
+        let context_fingerprint = tt_context(
+            search_context_fingerprint(evaluator, config),
+            compare_candidates,
+        );
         if self.context_fingerprint != Some(context_fingerprint) {
             self.tt.clear();
             if self.diagnostic_game_exact_cache {
@@ -276,7 +313,7 @@ impl SearchEngine {
         let stone_count = board.count(Color::Black) + board.count(Color::White);
         let max_depth = config.depth_for_phase(stone_count);
 
-        if board.empty_cells().count_ones() <= config.exact_solver_empty_squares {
+        if exact_search {
             let mut nodes_searched = 0;
             let mut solver =
                 EndgameSolver::new(&self.zobrist, &mut self.exact_table, &mut nodes_searched);
@@ -288,6 +325,7 @@ impl SearchEngine {
                 score: completed.score,
                 pv: completed.pv,
                 leaf_eval: None,
+                root_scores: Vec::new(),
                 completed_depth: completed.completed_depth,
                 nodes_searched,
                 elapsed: started.elapsed(),
@@ -298,6 +336,9 @@ impl SearchEngine {
         }
 
         let mut search = Negascout::new(evaluator, &mut self.tt, &self.zobrist);
+        if compare_candidates {
+            search = search.with_candidate_terms();
+        }
         let completed = search.search(board, color, max_depth, budget);
 
         SearchResult {
@@ -305,6 +346,7 @@ impl SearchEngine {
             score: completed.score,
             pv: completed.pv,
             leaf_eval: completed.leaf_eval,
+            root_scores: completed.root_scores,
             completed_depth: completed.completed_depth,
             nodes_searched: search.nodes_searched(),
             elapsed: started.elapsed(),
@@ -423,6 +465,146 @@ mod tests {
                 assert!(matches!(result.outcome, SearchOutcome::Move(_)));
             }
         }
+    }
+
+    struct RootAdjustment(Position);
+
+    impl BoardEvaluator for RootAdjustment {
+        fn evaluate(&self, _: &Board, _: Color) -> EvalResult {
+            EvalResult {
+                score: 0,
+                factors: Default::default(),
+            }
+        }
+
+        fn name(&self) -> &str {
+            "root-adjustment-test"
+        }
+
+        fn context_fingerprint(&self) -> u64 {
+            u64::from(self.0.bit_index())
+        }
+
+        fn has_candidate_terms(&self, _: &Board) -> bool {
+            true
+        }
+
+        fn candidate_adjustment(&self, _: &Board, _: Color, position: Position) -> i32 {
+            if position == self.0 {
+                17
+            } else {
+                -5
+            }
+        }
+    }
+
+    #[test]
+    fn candidate_terms_use_only_wholly_completed_depths() {
+        let board = Board::new();
+        let side = Color::Black;
+        let preferred = Position::new(5, 4);
+        let first_legal = Position::new(2, 3);
+        let evaluator = RootAdjustment(preferred);
+        let config = AiConfig::new(2, 2, 2);
+        let advisor = DecisionMoveConfig::new(2, 2, 0).unwrap();
+        let mut engine = SearchEngine::new();
+        let incomplete = SearchBudget::with_node_limit_only(3);
+        let result = engine.search_with_budget(&board, side, &evaluator, &config, &incomplete);
+        assert_eq!(result.outcome, SearchOutcome::Move(first_legal));
+        assert_eq!(result.score, None);
+        assert_eq!(result.completed_depth, 0);
+        assert!(result.pv.is_empty());
+        assert!(result.root_scores.is_empty());
+        assert!(engine
+            .analyze_with_budget(&board, side, &evaluator, &advisor, &incomplete)
+            .is_err());
+
+        let depth_one = SearchBudget::with_node_limit_only(4);
+        let result = engine.search_with_budget(&board, side, &evaluator, &config, &depth_one);
+        assert_eq!(result.outcome, SearchOutcome::Move(preferred));
+        assert_eq!(result.score, Some(17));
+        assert_eq!(result.pv, [preferred]);
+        assert_eq!(result.nodes_searched, 4);
+        assert_eq!(result.completed_depth, 1);
+        assert_eq!(result.root_scores.len(), 4);
+        for score in &result.root_scores {
+            assert_eq!(score.completed_depth, 1);
+            assert_eq!(score.value, score.adjustment);
+            assert!(!score.exact);
+        }
+        let analysis = engine
+            .analyze_with_budget(&board, side, &evaluator, &advisor, &depth_one)
+            .unwrap();
+        assert_eq!(analysis.outcome, result.outcome);
+        assert_eq!(analysis.scores, result.root_scores);
+        assert_eq!(analysis.completed_depth, result.completed_depth);
+        assert_eq!(analysis.nodes_searched, 4);
+
+        let partial_depth_two = engine.search_with_budget(
+            &board,
+            side,
+            &evaluator,
+            &config,
+            &SearchBudget::with_node_limit_only(9),
+        );
+        assert_eq!(partial_depth_two.nodes_searched, 9);
+        assert_eq!(partial_depth_two.completed_depth, 1);
+        assert_eq!(partial_depth_two.root_scores, result.root_scores);
+        assert_eq!(partial_depth_two.outcome, result.outcome);
+    }
+
+    #[test]
+    fn comparable_scores_ignore_deeper_tt_values_and_isolate_profiles() {
+        let board = Board::new();
+        let side = Color::Black;
+        let first_legal = Position::new(2, 3);
+        let preferred = Position::new(5, 4);
+        let evaluator = RootAdjustment(preferred);
+        let config = AiConfig::new(2, 2, 2);
+        let mut engine = SearchEngine::new();
+        let child = moves::make_move(&board, side, first_legal);
+        let hash = engine.zobrist.hash(&child, side.opponent());
+        engine.context_fingerprint = Some(tt_context(
+            search_context_fingerprint(&evaluator, &config),
+            true,
+        ));
+        engine.tt.store(
+            hash,
+            tt::TtEntry {
+                hash,
+                depth: 3,
+                score: -999,
+                bound: tt::Bound::Exact,
+                best_move: None,
+            },
+        );
+        let result = engine.search_with_budget(
+            &board,
+            side,
+            &evaluator,
+            &config,
+            &SearchBudget::unbounded(),
+        );
+        assert_eq!(result.outcome, SearchOutcome::Move(preferred));
+        assert_eq!(result.completed_depth, 2);
+        assert!(result
+            .root_scores
+            .iter()
+            .all(|score| score.value == score.adjustment));
+
+        let changed = RootAdjustment(first_legal);
+        let repeated =
+            engine.search_with_budget(&board, side, &changed, &config, &SearchBudget::unbounded());
+        let fresh = SearchEngine::new().search_with_budget(
+            &board,
+            side,
+            &changed,
+            &config,
+            &SearchBudget::unbounded(),
+        );
+        assert_eq!(repeated.outcome, SearchOutcome::Move(first_legal));
+        assert_eq!(repeated.root_scores, fresh.root_scores);
+        assert_eq!(repeated.nodes_searched, fresh.nodes_searched);
     }
 
     fn small_exact_board() -> Board {

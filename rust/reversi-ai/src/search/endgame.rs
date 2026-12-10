@@ -332,6 +332,7 @@ impl<'a> EndgameSolver<'a> {
             scores.push(AnalysisScore {
                 position: candidate.position,
                 value,
+                adjustment: 0,
                 completed_depth: if terminal { 1 } else { depth },
                 exact: true,
             });

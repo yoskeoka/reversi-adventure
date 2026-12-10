@@ -6,6 +6,56 @@
 最高順位の1候補を固定して独立判定に進む。係数と判定の契約は
 [Strategic プロファイルの遺伝的アルゴリズム](../specs/reversi-ai.md#strategic-プロファイルの遺伝的アルゴリズム)を参照。
 
+## 12 区間プロファイルで手動調整を始める
+
+0068 で既存6項と追加18項を、5手ごとの12区間で指定できるようにした。
+[拡張形式と採点仕様](../specs/reversi-ai.md#12-区間の拡張-strategic-プロファイル)を参照。
+`models/strategic/baseline-v2.json` の全追加係数は0。基準表をコピーし、試したい列と区間を変える。
+
+リポジトリルートで実行する。下の例では第1・第2区間の `frontier` と `openness` を
+10にする。これは特徴の動作確認用の値。結果のディレクトリを保持すれば、同じ XOT 局面と
+プロファイルで比較を再実行できる。
+
+```bash
+cargo build --release -p reversi-ai --bin reversi-ai-cli
+tuning_dir=$(mktemp -d)
+cli=target/release/reversi-ai-cli
+"$cli" --xot-opening large > "$tuning_dir/xot.json"
+python3 - "$tuning_dir" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+profile = json.loads(Path("models/strategic/baseline-v2.json").read_text())
+for row in profile["rows"]:
+    if row["phase"] in (1, 2):
+        row.update(frontier=10, openness=10)
+(out / "trial.json").write_text(json.dumps(profile, indent=2) + "\n")
+
+standard = "." * 27 + "WB......BW" + "." * 27
+xot = json.loads((out / "xot.json").read_text())
+(out / "positions.tsv").write_text(
+    f"standard\t{standard}\tB\nxot\t{xot['board']}\t{xot['turn']}\n"
+)
+PY
+for profile in models/strategic/baseline-v2.json "$tuning_dir/trial.json"; do
+  name=$(basename "$profile" .json)
+  "$cli" --evaluator strategic --strategic-profile "$profile" \
+    --opening-depth 3 --midgame-depth 3 --endgame-depth 3 \
+    --node-limit-only 100000 --trace-strategic-features \
+    < "$tuning_dir/positions.tsv" > "$tuning_dir/$name.moves.tsv" \
+    2> "$tuning_dir/$name.features.tsv"
+done
+printf '%s\n' "$tuning_dir"
+cat "$tuning_dir/trial.moves.tsv"
+```
+
+`*.moves.tsv` に選択手、`*.features.tsv` に特徴の値・係数・寄与と探索深さ・ノード数を保存する。
+試行の結果は固定局面での診断に使う。対局による自動調整は親計画
+[0008 の項目4](../exec-plan/todo/0008-reversi-ai-independent-evaluator.md#段階と比較案)に沿って
+次の実行計画を作る。下記の0067の操作は既存6特徴 × 60行の測定を再現する。
+
 ## 本測定の操作
 
 リポジトリルートで実行する。検証済み Egaroucid 7.8.1 の receipt が必要。

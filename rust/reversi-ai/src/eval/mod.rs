@@ -1,12 +1,13 @@
 pub mod novice;
 pub mod pattern;
 pub mod strategic;
+pub mod strategic_features;
 pub mod strategic_profile;
 pub mod table32;
 pub mod trained;
 
 use reversi_engine::board::Board;
-use reversi_engine::types::Color;
+use reversi_engine::types::{Color, Position};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
@@ -86,6 +87,35 @@ pub trait BoardEvaluator: Send + Sync {
     /// Evaluate the board from the perspective of `color`.
     /// Positive score = good for `color`.
     fn evaluate(&self, board: &Board, color: Color) -> EvalResult;
+
+    /// Whether the current root phase uses move-dependent scoring.
+    fn has_candidate_terms(&self, _board: &Board) -> bool {
+        false
+    }
+
+    /// An adjustment for a legal root move, from the mover's perspective.
+    fn candidate_adjustment(&self, _board: &Board, _color: Color, _pos: Position) -> i32 {
+        0
+    }
+
+    /// Static terms and context for an extended Strategic profile.
+    fn strategic_board_features(
+        &self,
+        _board: &Board,
+        _color: Color,
+    ) -> Option<strategic::StrategicBoardFeatures> {
+        None
+    }
+
+    /// Candidate observations before search decides whether to apply them.
+    fn strategic_move_features(
+        &self,
+        _board: &Board,
+        _color: Color,
+        _pos: Position,
+    ) -> Option<strategic::StrategicMoveFeatures> {
+        None
+    }
 
     /// Returns the name of this evaluator.
     fn name(&self) -> &str;

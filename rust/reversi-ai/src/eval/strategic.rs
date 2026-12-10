@@ -1,9 +1,92 @@
 use reversi_engine::board::Board;
 use reversi_engine::moves;
-use reversi_engine::types::Color;
+use reversi_engine::types::{Color, Position};
 
-use super::strategic_profile::{StrategicProfile, StrategicWeights};
+use super::strategic_features::{
+    board_features, move_features, observe_board_features, BoardFeatureObservations,
+    BOARD_FEATURE_NAMES, MOVE_FEATURE_NAMES,
+};
+use super::strategic_profile::{phase_index, PhaseWeights, StrategicProfile, StrategicWeights};
 use super::{BoardEvaluator, EvalFactors, EvalResult};
+
+/// One feature as used by the selected phase, before and after weighting.
+#[derive(Debug, serde::Serialize)]
+pub struct StrategicFeatureTerm {
+    pub name: &'static str,
+    pub value: i32,
+    pub coefficient: i32,
+    pub contribution: i32,
+}
+
+/// The extended profile's static evaluation of a board.
+#[derive(Debug, serde::Serialize)]
+pub struct StrategicBoardFeatures {
+    pub phase: u32,
+    pub total: i32,
+    pub terms: Vec<StrategicFeatureTerm>,
+    pub observations: BoardFeatureObservations,
+}
+
+/// The extended profile's observations for a legal candidate.
+#[derive(Debug, serde::Serialize)]
+pub struct StrategicMoveFeatures {
+    pub phase: u32,
+    pub total: i32,
+    pub terms: Vec<StrategicFeatureTerm>,
+}
+
+fn terms<const N: usize>(
+    names: [&'static str; N],
+    values: [i32; N],
+    coefficients: [i32; N],
+) -> impl Iterator<Item = StrategicFeatureTerm> {
+    names
+        .into_iter()
+        .zip(values)
+        .zip(coefficients)
+        .map(|((name, value), coefficient)| StrategicFeatureTerm {
+            name,
+            value,
+            coefficient,
+            contribution: value * coefficient,
+        })
+}
+
+fn occupied(board: &Board) -> u32 {
+    board.count(Color::Black) + board.count(Color::White)
+}
+
+fn legacy_terms(
+    values: [i32; 6],
+    weights: StrategicWeights,
+) -> impl Iterator<Item = StrategicFeatureTerm> {
+    terms(
+        [
+            "corner_control",
+            "stability",
+            "mobility",
+            "edge_control",
+            "parity",
+            "piece_count",
+        ],
+        values,
+        weights.coefficients(),
+    )
+    .map(|mut term| {
+        if term.name == "corner_control" {
+            term.contribution /= 30;
+        }
+        term
+    })
+}
+
+fn weighted_sum<const N: usize>(values: [i32; N], weights: [i32; N]) -> i32 {
+    values
+        .into_iter()
+        .zip(weights)
+        .map(|(value, weight)| value * weight)
+        .sum()
+}
 
 /// Hand-tuned evaluator based on known Othello strategy.
 pub struct StrategicEvaluator {
@@ -21,7 +104,7 @@ impl StrategicEvaluator {
         Self { profile: None }
     }
 
-    /// Evaluate the existing features with the specified per-move weights.
+    /// Evaluate the existing features with the specified weights.
     pub fn with_profile(profile: StrategicProfile) -> Self {
         Self {
             profile: Some(profile),
@@ -206,24 +289,36 @@ impl StrategicEvaluator {
             0
         }
     }
+    fn weights(&self, occupied: u32) -> StrategicWeights {
+        self.profile
+            .as_ref()
+            .map_or(StrategicWeights::BASELINE, |profile| {
+                profile.weights(occupied)
+            })
+    }
+
+    fn phase_weights(&self, occupied: u32) -> Option<&PhaseWeights> {
+        self.profile.as_ref()?.phase_weights(occupied)
+    }
+
+    fn legacy_values(&self, board: &Board, color: Color, occupied: u32) -> [i32; 6] {
+        [
+            self.eval_corners(board, color),
+            self.eval_stability(board, color),
+            self.eval_mobility(board, color),
+            self.eval_edges(board, color),
+            self.eval_parity(board, color),
+            self.eval_piece_count(board, color, occupied),
+        ]
+    }
 }
 
 impl BoardEvaluator for StrategicEvaluator {
     fn evaluate(&self, board: &Board, color: Color) -> EvalResult {
-        let occupied = board.count(Color::Black) + board.count(Color::White);
-        let weights = self
-            .profile
-            .as_ref()
-            .map_or(StrategicWeights::BASELINE, |profile| {
-                profile.weights(occupied)
-            });
-
-        let corner = self.eval_corners(board, color);
-        let stability = self.eval_stability(board, color);
-        let mobility = self.eval_mobility(board, color);
-        let edge = self.eval_edges(board, color);
-        let parity = self.eval_parity(board, color);
-        let piece_count = self.eval_piece_count(board, color, occupied);
+        let occupied = occupied(board);
+        let weights = self.weights(occupied);
+        let [corner, stability, mobility, edge, parity, piece_count] =
+            self.legacy_values(board, color, occupied);
 
         let factors = EvalFactors {
             corner_control: corner * weights.corner_control / 30, // normalize
@@ -234,10 +329,70 @@ impl BoardEvaluator for StrategicEvaluator {
             piece_count: piece_count * weights.piece_count,
         };
 
+        let extra = self.phase_weights(occupied).map_or(0, |weights| {
+            if weights.board.iter().all(|&weight| weight == 0) {
+                return 0;
+            }
+            weighted_sum(
+                board_features(board, color, &weights.board, false),
+                weights.board,
+            )
+        });
         EvalResult {
-            score: factors.total(),
+            score: factors.total() + extra,
             factors,
         }
+    }
+
+    fn has_candidate_terms(&self, board: &Board) -> bool {
+        self.phase_weights(occupied(board))
+            .is_some_and(|weights| weights.candidate.iter().any(|&weight| weight != 0))
+    }
+
+    fn candidate_adjustment(&self, board: &Board, color: Color, pos: Position) -> i32 {
+        let Some(weights) = self.phase_weights(occupied(board)) else {
+            return 0;
+        };
+        move_features(board, color, pos, &weights.candidate, false)
+            .map_or(0, |values| weighted_sum(values, weights.candidate))
+    }
+
+    fn strategic_board_features(
+        &self,
+        board: &Board,
+        color: Color,
+    ) -> Option<StrategicBoardFeatures> {
+        let occupied = occupied(board);
+        let weights = self.phase_weights(occupied)?;
+        let values = board_features(board, color, &weights.board, true);
+        let terms: Vec<_> = legacy_terms(
+            self.legacy_values(board, color, occupied),
+            self.weights(occupied),
+        )
+        .chain(terms(BOARD_FEATURE_NAMES, values, weights.board))
+        .collect();
+        Some(StrategicBoardFeatures {
+            phase: phase_index(occupied) as u32 + 1,
+            total: terms.iter().map(|term| term.contribution).sum(),
+            terms,
+            observations: observe_board_features(board, color),
+        })
+    }
+
+    fn strategic_move_features(
+        &self,
+        board: &Board,
+        color: Color,
+        pos: Position,
+    ) -> Option<StrategicMoveFeatures> {
+        let occupied = occupied(board);
+        let weights = self.phase_weights(occupied)?;
+        let values = move_features(board, color, pos, &weights.candidate, true)?;
+        Some(StrategicMoveFeatures {
+            phase: phase_index(occupied) as u32 + 1,
+            total: weighted_sum(values, weights.candidate),
+            terms: terms(MOVE_FEATURE_NAMES, values, weights.candidate).collect(),
+        })
     }
 
     fn name(&self) -> &str {
@@ -256,7 +411,9 @@ impl BoardEvaluator for StrategicEvaluator {
 mod tests {
     use super::*;
     use crate::config::{AiConfig, DecisionMoveConfig};
-    use crate::eval::strategic_profile::tests::{baseline_document, BASELINE_JSON};
+    use crate::eval::strategic_profile::tests::{
+        baseline_document, BASELINE_JSON, PHASE_BASELINE_JSON,
+    };
     use crate::search::{SearchBudget, SearchEngine, SearchOutcome};
     use reversi_engine::types::Position;
 
@@ -304,9 +461,15 @@ mod tests {
     }
 
     #[test]
-    fn bundled_baseline_preserves_factors_scores_and_search() {
+    fn bundled_baselines_preserve_factors_scores_and_search() {
+        for profile in [BASELINE_JSON, PHASE_BASELINE_JSON] {
+            assert_baseline_compatibility(profile);
+        }
+    }
+
+    fn assert_baseline_compatibility(profile: &str) {
         let baseline =
-            StrategicEvaluator::with_profile(StrategicProfile::from_json(BASELINE_JSON).unwrap());
+            StrategicEvaluator::with_profile(StrategicProfile::from_json(profile).unwrap());
         let default = StrategicEvaluator::new();
         assert_eq!(default.context_fingerprint(), 0x238c_c8ff_396a_d652);
         assert_eq!(
