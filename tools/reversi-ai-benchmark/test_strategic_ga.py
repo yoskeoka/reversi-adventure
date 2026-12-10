@@ -1,9 +1,11 @@
 """Contract tests for the deterministic Strategic GA and its saved prefix."""
 
 from argparse import Namespace
-from contextlib import redirect_stderr
+from contextlib import ExitStack, redirect_stderr
+from functools import lru_cache
 import io
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -11,6 +13,7 @@ from unittest.mock import patch
 import strategic_ga as ga
 import strategic_ga_report as statistics
 import strategic_ga_tables as tables
+import strategic_ga_v2 as v2
 
 
 league = ga.league
@@ -187,6 +190,277 @@ class StrategicGATests(unittest.TestCase):
                 cli.write_text("input changed")
                 with self.assertRaisesRegex(BENCHMARK_ERROR, "cli input changed"):
                     ga.process(output, ga.Progress(16), 1)
+
+
+@lru_cache(maxsize=64)
+def fixture_moves(board, side, winner):
+    """Choose a reproducible legal transcript with the requested winning color."""
+    rng = Random(f"{board}:{side}:{winner}")
+    for _ in range(100):
+        current, turn = board, side
+        transcript = []
+        while True:
+            legal = sorted(oracle.legal_moves(current, turn))
+            other = oracle.other(turn)
+            if not legal and not oracle.legal_moves(current, other):
+                break
+            move = rng.choice(legal) if legal else "pass"
+            transcript.append((current, turn, tuple(legal), move))
+            if legal:
+                current = oracle.apply_move(current, turn, move)
+            turn = other
+        if oracle.terminal_score(current, winner) > 0:
+            return transcript
+    raise AssertionError(f"fixture could not produce a win for {winner}")
+
+
+def fixture_candidate_wins(game, passes_screen):
+    if game["stage"] == "evolve":
+        return game["candidate"] > game["opponent"]
+    if game["stage"] == "screen":
+        return passes_screen
+    return True
+
+
+def play_v2_fixture(game, passes_screen=True, max_steps=None):
+    opening = game["opening"]
+    side = game["candidate_side"]
+    winner = side if fixture_candidate_wins(game, passes_screen) else oracle.other(side)
+    moves = fixture_moves(opening["board"], opening["side"], winner)
+    steps = []
+    for index, (board, side, legal, expected) in enumerate(moves[:max_steps]):
+        identifier = f"{game['id']}-turn{index}"
+        seat = game["seats"][side]
+        empty = board.count(".")
+        exact = bool(legal) and empty <= seat["search_config"]["exact_solver_empty_squares"]
+        depth = empty if exact else int(bool(legal))
+        scores = [{"move": move, "value": 0 if move == expected else -2,
+                   "completed_depth": depth, "exact": exact} for move in legal]
+        search = {
+            "schema_version": 2, "score_contract": "winner-empty-v1",
+            "position_id": identifier, "board": board, "side": side, "config_id": "project-ai-advisor-v2:fixture",
+            "outcome": "move" if legal else "pass",
+            "completed_depth": depth, "exact": exact, "nodes": int(bool(legal)), "elapsed_us": 0,
+            "scores": scores, "selected_move": expected if legal else None, "feature_trace": None,
+        }
+        if ga.seats.FEATURE_TRACE in seat["argv"]:
+            search["feature_trace"] = {
+                **{key: search[key] for key in ("position_id", "outcome", "completed_depth", "nodes", "exact")},
+                "selected": search["selected_move"], "score": 0 if legal else None, "board_features": None,
+                "comparison_complete": bool(scores),
+                "candidates": [{**row, "base_value": row["value"], "adjustment": 0,
+                                "features": {"phase": 1, "terms": [], "total": 0}} for row in scores],
+            }
+        move, selection = ga.seats.select_v2_move(search, legal, game["selection"], side, 60 - empty)
+        if move != expected:
+            raise AssertionError(f"fixture move {expected} differs from near-best selection {move}")
+        steps.append({"id": identifier, "board": board, "side": side, "move": move, "search": search,
+                      "selection": selection, "decision_elapsed_ns": 0})
+    return steps
+
+
+class StrategicGAV2LifecycleTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(TemporaryDirectory()))
+        self.stderr = stack.enter_context(redirect_stderr(io.StringIO()))
+        self.cli = self.root / "cli"
+        self.cli.touch(mode=0o755)
+        self.receipt = self.root / "runtime.json"
+        self.receipt.touch()
+        fake_oracle = {"binary": league.file_identity(self.cli), "working_directory": str(self.root),
+                       "receipt": league.file_identity(self.receipt)}
+        stack.enter_context(patch.object(ga.seats, "oracle_identity", return_value=fake_oracle))
+        stack.enter_context(patch.object(oracle, "legal_moves", lru_cache(maxsize=8192)(oracle.legal_moves)))
+        stack.enter_context(patch.object(oracle, "apply_move", lru_cache(maxsize=8192)(oracle.apply_move)))
+        stack.enter_context(patch.object(ga.seats, "play_game", new=play_v2_fixture))
+
+    def short_games(self, passes_screen=True):
+        """Use a single real selection and a known result for long schedule fixtures."""
+        def play(game):
+            return play_v2_fixture(game, passes_screen=passes_screen, max_steps=1)
+
+        def replay(game, steps, *, verify_step=None):
+            self.assertEqual(steps, play(game))
+            step = steps[0]
+            verify_step(game, step, step["board"], step["side"], step["id"])
+            return {"candidate_result": "W" if fixture_candidate_wins(game, passes_screen) else "L"}
+
+        stack = ExitStack()
+        stack.enter_context(patch.object(ga.seats, "play_game", new=play))
+        stack.enter_context(patch.object(v2.report, "replay_game", new=replay))
+        return stack
+
+    def prepare(self, name, target_generation=None):
+        output = self.root / name
+        v2.prepare(Namespace(output=output, cli=self.cli, cli_source_commit=None,
+                             oracle_runtime_receipt=self.receipt, preset="smoke-v2",
+                             target_generation=target_generation))
+        return output
+
+    @staticmethod
+    def read(path):
+        return ga.benchmark.read_canonical(path)
+
+    def run_until_target(self, output):
+        result = v2.process(output, "run")
+        while result["stage"] == "midpoint":
+            result = v2.process(output, "run")
+        self.assertEqual(result["stage"], "completed")
+        return result
+
+    def test_bounded_run_resume_and_offline_validation(self):
+        output = self.prepare("smoke")
+        self.assertEqual(v2.process(output, "run", max_games=1, progress_every=1)["done"], 1)
+        first, = (output / "games").glob("*.json")
+        saved = first.read_bytes()
+        self.assertIn("done=1 total=56 elapsed_seconds=", self.stderr.getvalue())
+        self.assertEqual(v2.process(output)["run"]["done"], 1)
+        self.assertFalse((output / "midpoint.json").exists())
+        self.assertEqual(self.run_until_target(output)["done"], 56)
+        self.assertEqual(first.read_bytes(), saved)
+        self.assertEqual(v2.process(output)["run"]["stage"], "completed")
+
+        tampered = self.read(first)
+        tampered["steps"][0]["selection"]["reason"] = "mixed"
+        # A new digest alone cannot make an invalid decision replay.
+        body = {key: value for key, value in tampered.items() if key not in ("digest", "manifest_digest")}
+        tampered["digest"] = v2.report.value_digest(body)
+        ga.benchmark.atomic_write(first, tampered)
+        with self.assertRaisesRegex(BENCHMARK_ERROR, "decision differs from replay"):
+            v2.process(output)
+        first.unlink()
+        with self.assertRaisesRegex(BENCHMARK_ERROR, "missing predecessor"):
+            v2.process(output)
+        first.write_bytes(saved)
+        self.cli.write_text("changed")
+        with self.assertRaisesRegex(BENCHMARK_ERROR, "cli input changed"):
+            v2.process(output, "run")
+
+    def test_target_five_completes_and_extension_crosses_midpoint_once(self):
+        self.addCleanup(self.short_games().close)
+        direct = self.prepare("target-five", 5)
+        self.assertEqual(v2.process(direct, "run")["stage"], "completed")
+        self.assertTrue((direct / "midpoint.json").is_file())
+        self.assertFalse((direct / "targets/6.json").exists())
+
+        extended = self.prepare("extended")
+        self.run_until_target(extended)
+        self.assertFalse((extended / "midpoint.json").exists())
+        manifest = (extended / "manifest.json").read_bytes()
+        self.assertEqual(v2.process(extended, "extend", target_generation=6)["stage"], "extended")
+        result = v2.process(extended, "run")
+        self.assertEqual(result["stage"], "midpoint")
+        self.assertIn("report=midpoint.json", self.stderr.getvalue())
+        self.assertEqual(result["done"], v2.model.game_budget(v2.model.preset("smoke-v2"), 5)["run"])
+        checkpoint = extended / "midpoint.json"
+        midpoint = checkpoint.read_bytes()
+        self.assertEqual(v2.process(extended, "run")["stage"], "completed")
+        self.assertEqual(checkpoint.read_bytes(), midpoint)
+        self.assertEqual((extended / "manifest.json").read_bytes(), manifest)
+
+    def test_extension_matches_direct_run_and_screen_does_not_drive_evolution(self):
+        self.addCleanup(self.short_games().close)
+        settings = {**v2.model.preset("smoke-v2"), "population": 3}
+        small_population = patch.object(v2.model, "preset", return_value=settings)
+        small_population.start()
+        self.addCleanup(small_population.stop)
+        extended = self.prepare("extended", 10)
+        self.assertEqual(v2.process(extended, "run")["stage"], "midpoint")
+        self.run_until_target(extended)
+        first_games = {path.name: ga.benchmark.digest(path) for path in (extended / "games").glob("*.json")}
+        self.assertEqual(v2.process(extended, "extend", target_generation=15)["stage"], "extended")
+        self.run_until_target(extended)
+        self.assertEqual({name: ga.benchmark.digest(extended / "games" / name) for name in first_games}, first_games)
+
+        direct = self.prepare("direct", 15)
+        self.run_until_target(direct)
+        self.assertEqual(sorted(path.name for path in (direct / "games").glob("*.json")),
+                         sorted(path.name for path in (extended / "games").glob("*.json")))
+        for folder in ("profiles", "generations"):
+            paths = sorted((direct / folder).glob("*.json"))
+            self.assertEqual([path.name for path in paths],
+                             sorted(path.name for path in (extended / folder).glob("*.json")))
+            for path in paths:
+                actual = self.read(extended / folder / path.name)
+                expected = self.read(path)
+                if folder == "generations":
+                    # The remaining play projection covers assignments, values and moves without timing.
+                    for record in (actual, expected):
+                        record.pop("digest")
+                        record.pop("game_digests")
+                self.assertEqual(actual, expected)
+        self.assertEqual((extended / "targets/15.json").read_bytes(), (direct / "targets/15.json").read_bytes())
+        screens = [self.read(path)["game"]["generation"] for path in (direct / "games").glob("screen-*.json")]
+        self.assertEqual(sorted(screens), [2] * 4 + [5] * 4 + [10] * 4 + [15] * 4)
+
+        failed_screen = self.prepare("failed-screen")
+        with self.short_games(passes_screen=False):
+            self.run_until_target(failed_screen)
+            self.assertEqual(v2.process(failed_screen, "judge")["stage"], "no-candidate")
+            self.assertFalse((failed_screen / "judgments").exists())
+            v2.process(failed_screen, "extend", target_generation=3)
+            self.run_until_target(failed_screen)
+        milestone = self.read(failed_screen / "milestones/2.json")
+        self.assertIsNone(milestone["candidate"])
+        self.assertEqual(milestone["selection_status"], "no-candidate-passed-screen")
+        for path in (failed_screen / "profiles").glob("*.json"):
+            self.assertEqual(path.read_bytes(), (direct / "profiles" / path.name).read_bytes())
+
+    def test_judgment_completes_and_reuses_same_candidate_after_extension(self):
+        self.addCleanup(self.short_games().close)
+        output = self.prepare("judge")
+        evidence = {"fixture": "Oracle scoring is covered by the league tests"}
+
+        def reference_diagnostic(manifest, identity, path, files, execute):
+            return evidence if files.derived(path, evidence, execute) else None
+
+        def prefer_elites(population, points):
+            return [individual["slot"] for individual in population]
+
+        with patch.object(v2.model, "rank_population", new=prefer_elites), \
+                patch.object(v2, "reference_diagnostic", new=reference_diagnostic):
+            self.run_until_target(output)
+            self.assertEqual(v2.process(output, "judge", max_games=1)["done"], 1)
+            self.assertEqual(v2.process(output)["judgments"][0]["decision"]["status"], "incomplete")
+            judgment = v2.process(output, "judge")
+            self.assertEqual((judgment["stage"], judgment["done"]), ("completed", 8))
+            self.assertEqual(judgment["decision"]["status"], "eligible")
+            self.assertEqual(v2.process(output)["judgments"][0]["decision"], judgment["decision"])
+
+            v2.process(output, "extend", target_generation=5)
+            self.run_until_target(output)
+            reused = v2.process(output, "judge")
+            self.assertEqual(reused["requested_generation"], 5)
+            self.assertEqual(reused["target_generation"], 2)
+            self.assertEqual(reused["block"], 1)
+            self.assertEqual(reused["decision"], judgment["decision"])
+            self.assertFalse((output / "judgments/2").exists())
+
+    def test_judgment_reservations_survive_extensions_and_exhaustion(self):
+        self.addCleanup(self.short_games().close)
+        output = self.prepare("decisions")
+        self.run_until_target(output)
+        v2.process(output, "judge", max_games=1)
+        first = output / "judgments/1/reservation.json"
+        first_reservation = first.read_bytes()
+
+        v2.process(output, "extend", target_generation=5)
+        self.run_until_target(output)
+        v2.process(output, "judge", max_games=1)
+        second = output / "judgments/2/reservation.json"
+        second_reservation = second.read_bytes()
+        self.assertEqual(v2.process(output, "judge", target_generation=2, max_games=1)["done"], 2)
+
+        v2.process(output, "extend", target_generation=10)
+        self.run_until_target(output)
+        with self.assertRaisesRegex(BENCHMARK_ERROR, "(?i)block"):
+            v2.process(output, "judge", max_games=1)
+        self.assertEqual(first.read_bytes(), first_reservation)
+        self.assertEqual(second.read_bytes(), second_reservation)
+        self.assertFalse((output / "judgments/3").exists())
+        self.assertEqual(len(v2.process(output)["judgments"]), 2)
 
 
 if __name__ == "__main__":

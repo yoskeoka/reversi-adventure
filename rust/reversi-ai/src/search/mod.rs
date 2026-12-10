@@ -198,12 +198,38 @@ impl SearchEngine {
         config: &DecisionMoveConfig,
         budget: &SearchBudget,
     ) -> Result<AnalysisResult, String> {
+        self.analyze_candidates(board, color, evaluator, config, budget, false)
+    }
+
+    /// Compare every legal candidate at the same completed depth, including
+    /// evaluators with no candidate terms. Used by the fixed-node GA experiment.
+    pub fn analyze_same_depth_with_budget<E: BoardEvaluator + ?Sized>(
+        &mut self,
+        board: &Board,
+        color: Color,
+        evaluator: &E,
+        config: &DecisionMoveConfig,
+        budget: &SearchBudget,
+    ) -> Result<AnalysisResult, String> {
+        self.analyze_candidates(board, color, evaluator, config, budget, true)
+    }
+
+    fn analyze_candidates<E: BoardEvaluator + ?Sized>(
+        &mut self,
+        board: &Board,
+        color: Color,
+        evaluator: &E,
+        config: &DecisionMoveConfig,
+        budget: &SearchBudget,
+        same_depth: bool,
+    ) -> Result<AnalysisResult, String> {
         // Suspend reuse across decisions while retaining reuse within this call.
         self.exact_table.clear();
         let (fingerprint, config_id) = advisor_identity(evaluator, config);
         let empty = board.empty_cells().count_ones();
         let exact_search = empty <= config.exact_solver_empty_squares;
-        let compare_candidates = !exact_search && evaluator.has_candidate_terms(board);
+        let compare_candidates =
+            !exact_search && (same_depth || evaluator.has_candidate_terms(board));
         let fingerprint = tt_context(fingerprint, compare_candidates);
         if self.context_fingerprint != Some(fingerprint) {
             self.tt.clear();

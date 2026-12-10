@@ -62,7 +62,7 @@ def validate_search(identifier, move, board, seat, search):
                 f"{identifier}: invalid incomplete search depth or score")
 
 
-def replay_game(game: dict, steps: list) -> dict:
+def replay_game(game: dict, steps: list, *, verify_step=None) -> dict:
     """Recompute the result from legal placements and forced passes."""
     identifier = game["id"]
     opening = game["opening"]
@@ -71,8 +71,10 @@ def replay_game(game: dict, steps: list) -> dict:
             f"{identifier}: invalid number of decisions")
     for index, step in enumerate(steps):
         step_id = f"{identifier}-turn{index}"
-        require(isinstance(step, dict) and set(step) ==
-                {"id", "board", "side", "move", "search", "decision_elapsed_ns"}
+        fields = {"id", "board", "side", "move", "search", "decision_elapsed_ns"}
+        if verify_step is not None:
+            fields.add("selection")
+        require(isinstance(step, dict) and set(step) == fields
                 and (step["id"], step["board"], step["side"]) == (step_id, board, side),
                 f"{identifier}: decision state mismatch at turn {index}")
         legal = oracle.legal_moves(board, side)
@@ -84,7 +86,10 @@ def replay_game(game: dict, steps: list) -> dict:
         elapsed = step["decision_elapsed_ns"]
         require(elapsed is None if seat["kind"] == "oracle" and move == "pass" else integer(elapsed),
                 f"{step_id}: invalid response time")
-        validate_search(step_id, move, board, seat, step["search"])
+        if verify_step is None:
+            validate_search(step_id, move, board, seat, step["search"])
+        else:
+            verify_step(game, step, board, side, step_id)
         if move != "pass":
             board = oracle.apply_move(board, side, move)
         side = other
@@ -98,15 +103,15 @@ def replay_game(game: dict, steps: list) -> dict:
             "candidate_result": "W" if candidate_score > 0 else "L" if candidate_score < 0 else "D"}
 
 
-def seal_game(game: dict, steps: list) -> dict:
-    payload = {"version": 1, "game": game, "steps": steps, "result": replay_game(game, steps)}
+def seal_game(game: dict, steps: list, *, verify_step=None) -> dict:
+    payload = {"version": 1, "game": game, "steps": steps, "result": replay_game(game, steps, verify_step=verify_step)}
     return {**payload, "digest": value_digest(payload)}
 
 
-def verify_game(game: dict, record: dict) -> None:
+def verify_game(game: dict, record: dict, *, verify_step=None) -> None:
     require(isinstance(record, dict) and record.get("game") == game,
             f"{game['id']}: game identity or settings mismatch")
-    require(canonical(record) == canonical(seal_game(game, record.get("steps"))),
+    require(canonical(record) == canonical(seal_game(game, record.get("steps"), verify_step=verify_step)),
             f"{game['id']}: game record, result or digest mismatch")
 
 
@@ -221,7 +226,7 @@ def _candidate_value_kind(position, reference):
     return ("exact" if exactness == {True} else "heuristic" if exactness == {False} else "mixed")
 
 
-def _regret_result(manifest, rows):
+def _regret_result(manifest, rows, verify_choice=None):
     references = manifest["reference_seats"]
     challenger = "candidate" if "candidate" in references else "baseline"
     seat_names = "strategic", challenger
@@ -255,11 +260,14 @@ def _regret_result(manifest, rows):
                   "profile": table["profile"]["name"], "score_contract": SCORE_CONTRACT}
         for name in seat_names:
             selection = choice[name]
-            require(isinstance(selection, dict) and set(selection) == {"move", "search"}
-                    and selection["move"] in values,
+            require(isinstance(selection, dict) and selection.get("move") in values,
                     f"{position_id}: invalid {name} selection")
             move = selection["move"]
-            validate_search(f"regret-{position_id}-{name}", move, board, references[name], selection["search"])
+            if verify_choice is None:
+                require(set(selection) == {"move", "search"}, f"{position_id}: invalid choice fields")
+                validate_search(f"regret-{position_id}-{name}", move, board, references[name], selection["search"])
+            else:
+                verify_choice(position, name, selection)
             result[name] = {"move": move, "value": values[move],
                             "regret": None if value_kind == "mixed" else max(values.values()) - values[move]}
         result["same_move"] = result["strategic"]["move"] == result[challenger]["move"]
@@ -287,7 +295,7 @@ def _regret_result(manifest, rows):
     return result_by_kind
 
 
-def build_regret(manifest):
+def build_regret(manifest, *, query_choice=None, verify_choice=None):
     from strategic_league_seats import query_cli, seat_oracle_profile
 
     positions = manifest["reference_positions"]
@@ -310,17 +318,20 @@ def build_regret(manifest):
             item["exact"] = terminal or item["completed_depth"] >= child.count(".")
         choices = {}
         for name in ("strategic", challenger):
-            move, search = query_cli(references[name], f"regret-{identifier}-{name}", board, side)
-            choices[name] = {"move": move, "search": search}
+            if query_choice is None:
+                move, search = query_cli(references[name], f"regret-{identifier}-{name}", board, side)
+                choices[name] = {"move": move, "search": search}
+            else:
+                choices[name] = query_choice(position, name)
         rows.append({"oracle": table, "choices": choices})
-    payload = {"version": 1, "rows": rows, "summary": _regret_result(manifest, rows)}
+    payload = {"version": 1, "rows": rows, "summary": _regret_result(manifest, rows, verify_choice)}
     return {**payload, "digest": value_digest(payload)}
 
 
-def verify_regret(manifest, evidence):
+def verify_regret(manifest, evidence, *, verify_choice=None):
     require(isinstance(evidence, dict), "invalid regret evidence")
     rows = evidence.get("rows")
-    payload = {"version": 1, "rows": rows, "summary": _regret_result(manifest, rows)}
+    payload = {"version": 1, "rows": rows, "summary": _regret_result(manifest, rows, verify_choice)}
     require(canonical(evidence) == canonical({**payload, "digest": value_digest(payload)}),
             "regret result or digest mismatch")
     return payload["summary"]
