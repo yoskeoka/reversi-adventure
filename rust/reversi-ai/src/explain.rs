@@ -74,14 +74,13 @@ pub fn observe_candidate(
     if candidate.row >= 8 || candidate.col >= 8 || board.occupied() & candidate.bit_mask() != 0 {
         return None;
     }
-    let mut flips = moves::flipped_pieces(board, mover, candidate);
+    let flips = moves::flipped_pieces(board, mover, candidate);
     if flips == 0 {
         return None;
     }
 
     let flipped_discs = flips.count_ones();
     let child = moves::make_move_with_flips(board, mover, candidate, flips);
-    let empty = child.empty_cells();
     let replies = moves::legal_moves(&child, mover.opponent());
     let opponent_corners = CORNERS
         .into_iter()
@@ -96,6 +95,16 @@ pub fn observe_candidate(
         CandidateNext::GameOver
     };
 
+    Some(CandidateObservation {
+        opponent_legal_moves: replies.count_ones(),
+        opponent_corners,
+        flipped_discs,
+        openness: flipped_openness(child.empty_cells(), flips),
+        next,
+    })
+}
+
+pub(crate) fn flipped_openness(empty: u64, mut flips: u64) -> u32 {
     let mut openness = 0;
     while flips != 0 {
         let disc = Position::from_bit_index(flips.trailing_zeros() as u8);
@@ -108,13 +117,7 @@ pub fn observe_candidate(
         }
     }
 
-    Some(CandidateObservation {
-        opponent_legal_moves: replies.count_ones(),
-        opponent_corners,
-        flipped_discs,
-        openness,
-        next,
-    })
+    openness
 }
 
 /// Generate explanation for a search result.
@@ -326,6 +329,7 @@ mod tests {
             exact: true,
             exact_pvs: Default::default(),
             exact_cache: Default::default(),
+            root_scores: Vec::new(),
         };
 
         // Simulate forced move: legal_moves has exactly 1 bit set
@@ -354,6 +358,7 @@ mod tests {
             exact: true,
             exact_pvs: Default::default(),
             exact_cache: Default::default(),
+            root_scores: Vec::new(),
         };
         let explanation = generate_explanation(
             &board,

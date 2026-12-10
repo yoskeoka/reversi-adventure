@@ -9,8 +9,9 @@ use reversi_ai::eval::table32::{phase, PartialTable32Evaluator, Table32Evaluator
 use reversi_ai::eval::trained::TrainedEvaluator;
 use reversi_ai::eval::{BoardEvaluator, EvalResult};
 use reversi_ai::explain::{observe_candidate, CandidateNext};
-use reversi_ai::search::{SearchBudget, SearchEngine, SearchOutcome, SearchResult};
+use reversi_ai::search::{AnalysisScore, SearchBudget, SearchEngine, SearchOutcome, SearchResult};
 use reversi_engine::board::Board;
+use reversi_engine::moves;
 use reversi_engine::types::{Color, Position};
 use reversi_engine::xot::XotList;
 use std::time::{Duration, Instant};
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 fn usage() -> &'static str {
     "usage: reversi-ai-cli [--evaluator strategic|novice|trained|trained-table32|trained-table32-partial] [--strategic-profile PATH] [--trained-artifact PATH] [--fallback-artifact PATH] [--opening-depth N] \
 --midgame-depth N --endgame-depth N [--exact-solver-empty-squares N] \
-[--profile strong-engine-hcap-v1] [--time-limit-ms N] [--node-limit N] [--node-limit-only N] [--unbounded-search] [--exact-cache-scope turn|game] [--trace-table32-phases] (default cache scope: turn; explicit game is diagnostic only)\n\nadvisor mode: --advisor-analysis [--print-advisor-config-id] --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\ndecision-move match mode: --decision-move-phases --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\nstdin/stdout protocol: position_id<TAB>64-char-board<TAB>B|W -> position_id<TAB>move|pass (advisor: JSON v2)\n\nXOT opening mode: --xot-opening [large|small]"
+[--profile strong-engine-hcap-v1] [--time-limit-ms N] [--node-limit N] [--node-limit-only N] [--unbounded-search] [--exact-cache-scope turn|game] [--trace-table32-phases] [--trace-strategic-features] (default cache scope: turn; explicit game is diagnostic only)\n\nadvisor mode: --advisor-analysis [--print-advisor-config-id] --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\ndecision-move match mode: --decision-move-phases --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\nstdin/stdout protocol: position_id<TAB>64-char-board<TAB>B|W -> position_id<TAB>move|pass (advisor: JSON v2)\n\nXOT opening mode: --xot-opening [large|small]"
 }
 
 fn parse_u8(value: &str, option: &str) -> Result<u8, String> {
@@ -60,6 +61,7 @@ struct CliArgs {
     print_advisor_config_id: bool,
     exact_cache_scope: String,
     trace_table32_phases: bool,
+    trace_strategic_features: bool,
 }
 
 fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, String> {
@@ -76,6 +78,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
     let mut explicit_search_limit = false;
     let mut exact_cache_scope = String::from("turn");
     let mut trace_table32_phases = false;
+    let mut trace_strategic_features = false;
     let mut profile = None;
     let mut has_explicit_config = false;
     let mut has_endgame_depth = false;
@@ -134,6 +137,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
             "--unbounded-search" => unbounded_search = true,
             "--exact-cache-scope" => exact_cache_scope = value()?,
             "--trace-table32-phases" => trace_table32_phases = true,
+            "--trace-strategic-features" => trace_strategic_features = true,
             "--profile" => profile = Some(value()?),
             "--advisor-analysis" => advisor_analysis = true,
             "--print-advisor-config-id" => print_advisor_config_id = true,
@@ -159,6 +163,11 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
     }
     if strategic_profile.is_some() && evaluator != "strategic" {
         return Err("--strategic-profile requires --evaluator strategic".into());
+    }
+    if trace_strategic_features && (strategic_profile.is_none() || print_advisor_config_id) {
+        return Err(
+            "--trace-strategic-features requires a Strategic profile and position input".into(),
+        );
     }
     if matches!(
         evaluator.as_str(),
@@ -240,6 +249,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
         print_advisor_config_id,
         exact_cache_scope,
         trace_table32_phases,
+        trace_strategic_features,
     })
 }
 
@@ -306,6 +316,77 @@ fn choose_move<E: BoardEvaluator + ?Sized>(
         SearchOutcome::Pass | SearchOutcome::GameOver => "pass".to_string(),
     };
     (selected, result)
+}
+
+struct StrategicTraceSearch<'a> {
+    outcome: SearchOutcome,
+    score: Option<i32>,
+    completed_depth: u8,
+    nodes: u64,
+    exact: bool,
+    scores: &'a [AnalysisScore],
+}
+
+fn trace_strategic_features(
+    evaluator: &dyn BoardEvaluator,
+    position_id: &str,
+    board: &Board,
+    color: Color,
+    search: StrategicTraceSearch<'_>,
+) {
+    let board_features = evaluator
+        .strategic_board_features(board, color)
+        .expect("trace requires an extended profile");
+    let (outcome, selected) = match search.outcome {
+        SearchOutcome::Move(position) => ("move", Some(position)),
+        SearchOutcome::Pass => ("pass", None),
+        SearchOutcome::GameOver => ("game_over", None),
+    };
+    let candidates = moves::generated_moves(board, color)
+        .into_iter()
+        .map(|candidate| {
+            let position = candidate.position;
+            let analysis = search
+                .scores
+                .iter()
+                .find(|score| score.position == position);
+            let is_selected = selected == Some(position);
+            let value =
+                analysis
+                    .map(|score| score.value)
+                    .or(if is_selected { search.score } else { None });
+            let adjustment = analysis
+                .map(|score| score.adjustment)
+                .or_else(|| value.map(|_| 0));
+            serde_json::json!({
+                "move": move_name(position),
+                "features": evaluator.strategic_move_features(board, color, position),
+                "base_value": value.zip(adjustment).map(|(value, adjustment)| value - adjustment),
+                "adjustment": adjustment,
+                "value": value,
+                "completed_depth": analysis
+                    .map(|score| score.completed_depth)
+                    .or_else(|| value.map(|_| search.completed_depth)),
+                "exact": analysis
+                    .map(|score| score.exact)
+                    .or_else(|| value.map(|_| search.exact)),
+            })
+        })
+        .collect::<Vec<_>>();
+    let report = serde_json::json!({
+        "position_id": position_id,
+        "outcome": outcome,
+        "selected": selected.map(move_name),
+        "score": search.score,
+        "phase": board_features.phase,
+        "completed_depth": search.completed_depth,
+        "nodes": search.nodes,
+        "exact": search.exact,
+        "comparison_complete": !candidates.is_empty() && search.scores.len() == candidates.len(),
+        "board_features": board_features,
+        "candidates": candidates,
+    });
+    eprintln!("strategic_features_v1\t{report}");
 }
 
 fn print_xot_opening(mut args: impl Iterator<Item = String>) -> Result<(), String> {
@@ -385,7 +466,13 @@ fn main() -> Result<(), String> {
     let trace = args.trace_table32_phases.then_some(&evaluated_phases);
     let evaluator: Box<dyn BoardEvaluator> = match args.evaluator.as_str() {
         "strategic" => Box::new(match args.strategic_profile.as_deref() {
-            Some(path) => StrategicEvaluator::with_profile(StrategicProfile::from_path(path)?),
+            Some(path) => {
+                let profile = StrategicProfile::from_path(path)?;
+                if args.trace_strategic_features && !profile.is_extended() {
+                    return Err("--trace-strategic-features requires a version 2 profile".into());
+                }
+                StrategicEvaluator::with_profile(profile)
+            }
             None => StrategicEvaluator::new(),
         }),
         "novice" => Box::new(NoviceEvaluator::new()),
@@ -511,6 +598,27 @@ fn main() -> Result<(), String> {
                     Ok(candidate)
                 })
                 .collect::<Result<Vec<_>, &str>>()?;
+            if args.trace_strategic_features {
+                let best = analysis.scores.iter().max_by_key(|score| {
+                    (score.value, std::cmp::Reverse(score.position.bit_index()))
+                });
+                trace_strategic_features(
+                    evaluator.as_ref(),
+                    fields[0],
+                    &board,
+                    color,
+                    StrategicTraceSearch {
+                        outcome: best.map_or(analysis.outcome, |score| {
+                            SearchOutcome::Move(score.position)
+                        }),
+                        score: best.map(|score| score.value),
+                        completed_depth: analysis.completed_depth,
+                        nodes: analysis.nodes_searched,
+                        exact: analysis.exact,
+                        scores: &analysis.scores,
+                    },
+                );
+            }
             let response = serde_json::json!({
                 "schema_version": 2, "score_contract": reversi_ai::search::SCORE_CONTRACT, "position_id": fields[0], "board": fields[1],
                 "side": fields[2], "config_id": analysis.config_id, "outcome": outcome,
@@ -534,6 +642,22 @@ fn main() -> Result<(), String> {
             &match_config,
             &budget,
         );
+        if args.trace_strategic_features {
+            trace_strategic_features(
+                evaluator.as_ref(),
+                fields[0],
+                &board,
+                color,
+                StrategicTraceSearch {
+                    outcome: search_result.outcome,
+                    score: search_result.score,
+                    completed_depth: search_result.completed_depth,
+                    nodes: search_result.nodes_searched,
+                    exact: search_result.exact,
+                    scores: &search_result.root_scores,
+                },
+            );
+        }
         let outcome = match search_result.outcome {
             SearchOutcome::Move(_) => "move",
             SearchOutcome::Pass => "pass",
@@ -596,6 +720,25 @@ mod tests {
     fn board_with_stones(stones: usize) -> Board {
         let flat = format!("{}{}", "B".repeat(stones), ".".repeat(64 - stones));
         board_from_flat_string(&flat).unwrap()
+    }
+
+    #[test]
+    fn strategic_feature_trace_requires_a_profile_and_position_input() {
+        assert!(args(&["--trace-strategic-features"]).is_err());
+        let options = [
+            "--strategic-profile",
+            "candidate.json",
+            "--trace-strategic-features",
+        ];
+        assert!(args(&options).unwrap().trace_strategic_features);
+        assert!(args(
+            &[
+                &options[..],
+                &["--advisor-analysis", "--print-advisor-config-id"]
+            ]
+            .concat()
+        )
+        .is_err());
     }
 
     #[test]

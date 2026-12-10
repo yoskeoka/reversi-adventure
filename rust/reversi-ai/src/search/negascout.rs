@@ -14,6 +14,7 @@ pub struct Negascout<'a, E: BoardEvaluator + ?Sized> {
     tt: &'a mut TranspositionTable,
     zobrist: &'a ZobristKeys,
     nodes_searched: u64,
+    use_candidate_terms: bool,
 }
 
 /// Internal search result for a single node.
@@ -30,6 +31,7 @@ pub(crate) struct CompletedSearch {
     pub leaf_eval: Option<EvalResult>,
     pub completed_depth: u8,
     pub exact: bool,
+    pub root_scores: Vec<AnalysisScore>,
 }
 
 impl<'a, E: BoardEvaluator + ?Sized> Negascout<'a, E> {
@@ -40,22 +42,48 @@ impl<'a, E: BoardEvaluator + ?Sized> Negascout<'a, E> {
         max_depth: u8,
         budget: &SearchBudget,
     ) -> Result<(u8, Vec<AnalysisScore>), ()> {
+        let (depth, candidates) = self.compare_candidates(board, color, max_depth, budget)?;
+        Ok((
+            depth,
+            candidates.into_iter().map(|(score, _)| score).collect(),
+        ))
+    }
+
+    fn compare_candidates(
+        &mut self,
+        board: &Board,
+        color: Color,
+        max_depth: u8,
+        budget: &SearchBudget,
+    ) -> Result<(u8, Vec<(AnalysisScore, NodeResult)>), ()> {
         let candidates = moves::generated_moves(board, color);
+        let empty = board.empty_cells().count_ones();
+        let mut adjustments = if self.use_candidate_terms {
+            vec![None; candidates.len()]
+        } else {
+            Vec::new()
+        };
         let mut completed = None;
-        for depth in 1..=max_depth {
-            let mut scores = Vec::with_capacity(candidates.len());
-            let mut interrupted = false;
-            for candidate in &candidates {
+        'depth: for depth in 1..=max_depth {
+            let mut results = Vec::with_capacity(candidates.len());
+            // Depth counts placements, so even with intervening passes this
+            // bound suffices to reach every terminal position.
+            let proof = self.use_candidate_terms && u32::from(depth) >= empty;
+            for (index, candidate) in candidates.iter().enumerate() {
                 if budget.interrupted(self.nodes_searched) {
-                    interrupted = true;
-                    break;
+                    break 'depth;
                 }
                 let child =
                     moves::make_move_with_flips(board, color, candidate.position, candidate.flips);
                 let terminal = !moves::has_legal_move(&child, color)
                     && !moves::has_legal_move(&child, color.opponent());
-                let value = if terminal {
-                    super::endgame::terminal_score(&child, color)
+                let exact = terminal || proof;
+                let result = if terminal {
+                    NodeResult {
+                        score: super::endgame::terminal_score(&child, color.opponent()),
+                        pv: Vec::new(),
+                        leaf_eval: None,
+                    }
                 } else {
                     match self.negascout(
                         &child,
@@ -65,33 +93,49 @@ impl<'a, E: BoardEvaluator + ?Sized> Negascout<'a, E> {
                         i32::MAX - 1,
                         budget,
                     ) {
-                        Ok(result) => -result.score,
-                        Err(()) => {
-                            interrupted = true;
-                            break;
-                        }
+                        Ok(result) => result,
+                        Err(()) => break 'depth,
                     }
                 };
-                scores.push(AnalysisScore {
-                    position: candidate.position,
-                    value,
-                    completed_depth: if terminal { 1 } else { depth },
-                    exact: terminal,
-                });
+                let adjustment = if self.use_candidate_terms && !exact {
+                    *adjustments[index].get_or_insert_with(|| {
+                        self.evaluator
+                            .candidate_adjustment(board, color, candidate.position)
+                    })
+                } else {
+                    0
+                };
+                results.push((
+                    AnalysisScore {
+                        position: candidate.position,
+                        value: -result.score + adjustment,
+                        adjustment,
+                        completed_depth: if terminal { 1 } else { depth },
+                        exact,
+                    },
+                    result,
+                ));
             }
-            if interrupted || budget.interrupted_after_completion() {
+            if budget.interrupted_after_completion() {
                 break;
             }
-            completed = Some((depth, scores));
+            completed = Some((depth, results));
         }
         completed.ok_or(())
     }
+
+    pub(crate) fn with_candidate_terms(mut self) -> Self {
+        self.use_candidate_terms = true;
+        self
+    }
+
     pub fn new(evaluator: &'a E, tt: &'a mut TranspositionTable, zobrist: &'a ZobristKeys) -> Self {
         Self {
             evaluator,
             tt,
             zobrist,
             nodes_searched: 0,
+            use_candidate_terms: false,
         }
     }
 
@@ -124,11 +168,15 @@ impl<'a, E: BoardEvaluator + ?Sized> Negascout<'a, E> {
                 leaf_eval: None,
                 completed_depth: 0,
                 exact: false,
+                root_scores: Vec::new(),
             };
         }
 
         let first_index = legal.trailing_zeros() as u8;
         let fallback = Position::from_bit_index(first_index);
+        if self.use_candidate_terms {
+            return self.search_compared_candidates(board, color, max_depth, budget, fallback);
+        }
         let mut best_move = fallback;
         let mut best_score = None;
         let mut best_leaf = None;
@@ -162,6 +210,47 @@ impl<'a, E: BoardEvaluator + ?Sized> Negascout<'a, E> {
             // A completed heuristic depth is useful, but it is not a proof of
             // final disc difference. Only the endgame solver reports exact.
             exact: false,
+            root_scores: Vec::new(),
+        }
+    }
+
+    fn search_compared_candidates(
+        &mut self,
+        board: &Board,
+        color: Color,
+        max_depth: u8,
+        budget: &SearchBudget,
+        fallback: Position,
+    ) -> CompletedSearch {
+        let Ok((completed_depth, candidates)) =
+            self.compare_candidates(board, color, max_depth, budget)
+        else {
+            return CompletedSearch {
+                outcome: SearchOutcome::Move(fallback),
+                score: None,
+                pv: Vec::new(),
+                leaf_eval: None,
+                completed_depth: 0,
+                exact: false,
+                root_scores: Vec::new(),
+            };
+        };
+        let (best, result) = candidates
+            .iter()
+            .max_by_key(|(score, _)| (score.value, std::cmp::Reverse(score.position.bit_index())))
+            .expect("at least one candidate at a legal root");
+        let pv = std::iter::once(best.position)
+            .chain(result.pv.iter().copied())
+            .collect();
+        CompletedSearch {
+            outcome: SearchOutcome::Move(best.position),
+            score: Some(best.value),
+            pv,
+            leaf_eval: result.leaf_eval,
+            completed_depth,
+            // Exact-solver selection keeps using the separate endgame path.
+            exact: false,
+            root_scores: candidates.into_iter().map(|(score, _)| score).collect(),
         }
     }
 
@@ -248,7 +337,12 @@ impl<'a, E: BoardEvaluator + ?Sized> Negascout<'a, E> {
             ],
         );
         let tt_move = if let Some(entry) = probe {
-            if entry.depth >= depth {
+            let use_score = if self.use_candidate_terms {
+                entry.depth == depth
+            } else {
+                entry.depth >= depth
+            };
+            if use_score {
                 match entry.bound {
                     Bound::Exact => {
                         return Ok(NodeResult {
