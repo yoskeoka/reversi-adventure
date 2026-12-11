@@ -99,6 +99,14 @@ class OracleContinuationTests(unittest.TestCase):
                   as play, redirect_stderr(io.StringIO()) as progress):
                 prepared = continuation.prepare(options)
                 self.assertEqual(prepared["total_games"], 4)
+                manifest = benchmark.read_canonical(options.output / "manifest.json")
+                self.assertIn("tools/reversi-ai-benchmark/strategic_trial_oracle.py",
+                              manifest["producer"]["files"])
+                self.assertIn("tools/reversi-ai-benchmark/strategic_trial_diagnostics.py",
+                              manifest["producer"]["files"])
+                with patch.object(league, "source_identity", return_value={"files": {}, "sha256": "f" * 64}):
+                    with self.assertRaisesRegex(benchmark.BenchmarkError, "implementation source changed"):
+                        continuation.read_manifest(options.output)
                 partial = continuation.run(options)
                 self.assertEqual(partial["status"], "paused")
                 self.assertEqual(partial["saved_games"], 1)

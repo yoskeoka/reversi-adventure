@@ -45,6 +45,9 @@ class StrategicTrialTests(unittest.TestCase):
     def test_openings_reserved_and_seeded_colors_share_inputs(self):
         self.assertEqual(self.prepare()["games"], 100)
         manifest, games, records = trial.load_card(self.output)
+        self.assertTrue({"tools/reversi-ai-benchmark/strategic_trial_diagnostics.py",
+                         "tools/reversi-ai-benchmark/strategic_trial_oracle.py"}
+                        .issubset(manifest["producer"]["files"]))
         self.assertFalse(records)
         for black, white in zip(games[::2], games[1::2], strict=True):
             self.assertEqual((black["candidate_side"], white["candidate_side"]), ("B", "W"))
@@ -107,6 +110,11 @@ class StrategicTrialTests(unittest.TestCase):
 
     def test_changed_input_and_corrupt_board_are_rejected(self):
         self.prepare()
+        manifest, _, _ = trial.load_card(self.output)
+        with patch.object(trial.league, "source_identity",
+                          return_value={"files": manifest["producer"]["files"], "sha256": "f" * 64}):
+            with self.assertRaisesRegex(trial.benchmark.BenchmarkError, "implementation source changed"):
+                trial.verify_inputs(self.output, manifest)
         with patch.object(trial.seats, "play_game", side_effect=play_v2_fixture):
             self.run_games(1)
         original = self.candidate.read_bytes()

@@ -24,7 +24,10 @@ training, require = league.training, league.require
 VERSION = "strategic-trial-v1"
 PAIRS = 25
 BLOCKS = ("tuning", "confirmation")
-SOURCES = (*v2.SOURCES, "tools/reversi-ai-benchmark/strategic_trial.py")
+LEGACY_SOURCES = (*v2.SOURCES, "tools/reversi-ai-benchmark/strategic_trial.py")
+SOURCES = (*LEGACY_SOURCES,
+           "tools/reversi-ai-benchmark/strategic_trial_diagnostics.py",
+           "tools/reversi-ai-benchmark/strategic_trial_oracle.py")
 
 
 class Progress:
@@ -103,7 +106,8 @@ def validate_manifest(manifest):
     require(interval == target(interval["first_placement"], interval["last_placement"]),
             "trial target placement range differs")
     producer = manifest["producer"]
-    require(set(producer["files"]) == set(SOURCES) and producer["sha256"] == training.digest(producer["files"]),
+    require(set(producer["files"]) in (set(LEGACY_SOURCES), set(SOURCES))
+            and producer["sha256"] == training.digest(producer["files"]),
             "trial source manifest differs")
 
     inputs = manifest["inputs"]
@@ -161,7 +165,8 @@ def verify_inputs(output, manifest):
     require(output.resolve() == Path(manifest["output"]), "execution output differs from prepared location")
     require(league.host_identity() == manifest["host"], "execution host differs from prepared host")
     producer = manifest["producer"]
-    require(league.source_identity(SOURCES) == {key: producer[key] for key in ("files", "sha256")},
+    require(league.source_identity(tuple(producer["files"]))
+            == {key: producer[key] for key in ("files", "sha256")},
             "trial implementation source changed")
     inputs = manifest["inputs"]
     for name in ("cli", "xot", "coefficient_evidence"):

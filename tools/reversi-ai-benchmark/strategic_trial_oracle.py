@@ -4,6 +4,7 @@ from collections import defaultdict
 from pathlib import Path
 import subprocess
 
+import strategic_ga_v2 as v2
 import strategic_ga_v2_model as model
 import strategic_ga_report as ga_report
 import strategic_league as league
@@ -15,6 +16,9 @@ VERSION = "strategic-trial-oracle-v1"
 STAGE = "oracle-continuation"
 PROFILE = oracle.OracleProfile(STAGE, 25, (), 4, 12, legacy_level=12)
 SWITCH_PLACEMENT = 15
+SOURCES = (*v2.SOURCES, "tools/reversi-ai-benchmark/strategic_trial.py",
+           "tools/reversi-ai-benchmark/strategic_trial_diagnostics.py",
+           "tools/reversi-ai-benchmark/strategic_trial_oracle.py")
 
 
 def seat_settings(identity, watchdog):
@@ -137,6 +141,7 @@ def prepare(args):
         "score_contract": benchmark.SCORE_CONTRACT,
         "output": str(output),
         "trial": {"path": str(source), "digest": trial["digest"]},
+        "producer": league.source_identity(SOURCES),
         "watchdog_seconds": args.watchdog_seconds,
         "oracle": identity,
         "seat": seat,
@@ -157,6 +162,11 @@ def read_manifest(output):
             and manifest["version"] == VERSION and manifest["score_contract"] == benchmark.SCORE_CONTRACT
             and report.integer(manifest["total_games"]),
             "invalid Oracle continuation manifest")
+    producer = manifest.get("producer")
+    if producer is not None:
+        require(set(producer["files"]) == set(SOURCES)
+                and league.source_identity(SOURCES) == {key: producer[key] for key in ("files", "sha256")},
+                "Oracle continuation implementation source changed")
     return manifest
 
 
