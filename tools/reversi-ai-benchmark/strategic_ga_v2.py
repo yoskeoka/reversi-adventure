@@ -40,6 +40,24 @@ def profile_identity(path):
             "normalized": profile, "normalized_sha256": training.digest(profile)}
 
 
+def constraint_identity(path, baseline):
+    path = path.resolve(strict=True)
+    raw = path.read_bytes()
+    value = json.loads(raw, object_pairs_hook=league.unique_object)
+    require(isinstance(value, dict) and set(value) == {"cells", "trial_reports"},
+            "constraints require cells and trial_reports")
+    model.constraint_limits(value["cells"], baseline)
+    reports = value["trial_reports"]
+    require(isinstance(reports, list) and reports
+            and all(isinstance(item, str) and item for item in reports),
+            "trial_reports requires one or more paths")
+    identities = [league.file_identity(path.parent / item) for item in reports]
+    require(len({item["path"] for item in identities}) == len(identities),
+            "duplicate trial report path")
+    return {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(),
+            "cells": value["cells"], "trial_reports": identities}
+
+
 def reference_positions(openings):
     return report.reference_positions([openings["standard"], *openings["comparison"][:2]])
 
@@ -52,12 +70,18 @@ def prepare(args):
         target = args.target_generation or settings["generations"]
         cli = league.file_identity(args.cli)
         require(os.access(cli["path"], os.X_OK), "CLI is not executable")
+        start = getattr(args, "start_profile", None)
+        constraints = getattr(args, "constraints", None)
+        require((start is None) == (constraints is None),
+                "--start-profile and --constraints must be supplied together")
         inputs = {
             "cli": dict(cli, source_commit=args.cli_source_commit),
-            "baseline": profile_identity(model.BASELINE),
+            "baseline": profile_identity(start or model.BASELINE),
             "xot": dict(league.file_identity(league.XOT), list="large", version="original-large-v1"),
             "oracle": seats.oracle_identity(args.oracle_runtime_receipt),
         }
+        if constraints is not None:
+            inputs["constraints"] = constraint_identity(constraints, inputs["baseline"]["normalized"])
         openings = model.select_openings(league.XOT, settings)
         manifest = sealed({
             "version": VERSION, "score_contract": training.SCORE_CONTRACT,
@@ -91,6 +115,9 @@ def validate_manifest(manifest):
     profile = model.profile_value(baseline["normalized"])
     require(profile == baseline["normalized"] and training.digest(profile) == baseline["normalized_sha256"],
             "baseline v2 profile digest mismatch")
+    constraints = manifest["inputs"].get("constraints")
+    if constraints is not None:
+        model.constraint_limits(constraints["cells"], profile)
     producer = manifest["producer"]
     require(set(producer["files"]) == set(SOURCES) and producer["sha256"] == training.digest(producer["files"]),
             "v2 source manifest mismatch")
@@ -111,6 +138,10 @@ def verify_inputs(manifest, output, executing):
     require(not executing or os.access(inputs["cli"]["path"], os.X_OK), "CLI is not executable")
     baseline = inputs["baseline"]
     require(profile_identity(Path(baseline["path"])) == baseline, "baseline v2 input changed")
+    constraints = inputs.get("constraints")
+    if constraints is not None:
+        require(constraint_identity(Path(constraints["path"]), baseline["normalized"]) == constraints,
+                "GA constraints or referenced trial reports changed")
     oracle = inputs["oracle"]
     require(seats.oracle_identity(Path(oracle["receipt"]["path"])) == oracle, "Oracle input changed")
     require(model.select_openings(Path(inputs["xot"]["path"]), manifest["settings"]) == manifest["openings"],
@@ -323,7 +354,11 @@ class Run:
     def generation(self, seed, generation):
         baseline = self.manifest["inputs"]["baseline"]["normalized"]
         previous = self.previous.get(seed)
-        population_data = model.generation_population(baseline, self.settings, seed, generation, previous)
+        constraints = self.manifest["inputs"].get("constraints")
+        limits = model.constraint_limits(constraints["cells"], baseline) if constraints is not None else None
+        population_data = model.generation_population(
+            baseline, self.settings, seed, generation, previous, limits,
+        )
         population = population_data["population"]
         for individual in population:
             identity = profile_file(self.files, individual, self.progress is not None)

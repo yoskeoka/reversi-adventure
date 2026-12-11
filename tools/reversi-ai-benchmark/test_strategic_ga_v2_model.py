@@ -59,6 +59,45 @@ class PopulationTests(unittest.TestCase):
                     self.assertEqual(row["after"], max(-10_000, min(10_000, row["before"] + row["delta"])))
         self.assertEqual(mutations, set(model.CELLS))
 
+    def test_constraint_limits_hold_through_mutation_and_crossover(self):
+        start = deepcopy(self.baseline)
+        start["rows"][0]["openness"] = 5
+        start["rows"][1]["openness"] = 5
+        cells = [{"phase": phase, "feature": "openness", "min": 3, "max": 7}
+                 for phase in (2, 1)]
+        limits = model.constraint_limits(cells, start)
+        self.assertEqual(list(limits), [(1, "openness"), (2, "openness")])
+        previous = None
+        for generation in range(1, 4):
+            current = model.generation_population(start, self.settings, 6901, generation,
+                                                  previous, limits)
+            current["ranking"] = [item["slot"] for item in current["population"]]
+            for item in current["population"]:
+                for phase, feature in model.CELLS:
+                    value = item["profile"]["rows"][phase - 1][feature]
+                    if (phase, feature) in limits:
+                        self.assertIn(value, range(3, 8))
+                    else:
+                        self.assertEqual(value, start["rows"][phase - 1][feature])
+                if item["origin"]["kind"] != "elite":
+                    self.assertEqual(len(item["origin"]["mutations"]), 2)
+            previous = current
+
+    def test_invalid_and_exhausted_constraints_are_diagnosed(self):
+        cell = {"phase": 1, "feature": "openness", "min": 0, "max": 1}
+        for cells, message in (
+            ([cell, cell], "duplicate constraint"),
+            ([{**cell, "min": 1, "max": 2}], "start value outside"),
+            ([{**cell, "feature": "missing"}], "unknown constraint feature"),
+            ([{**cell, "phase": 13}], "constraint phase"),
+            ([{**cell, "max": 0}], "constraint max"),
+        ):
+            with self.subTest(cells=cells), self.assertRaisesRegex((RuntimeError, ValueError), message):
+                model.constraint_limits(cells, self.baseline)
+        limits = model.constraint_limits([cell], self.baseline)
+        with self.assertRaisesRegex(RuntimeError, "no unique profile after 100 attempts"):
+            model.generation_population(self.baseline, self.settings, 6901, 1, limits=limits)
+
     def test_explicit_ranking_tie_breaks(self):
         population = [
             {"slot": "s1-g1-i10", "normalized_sha256": "a"},
