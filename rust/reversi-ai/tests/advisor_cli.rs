@@ -1,3 +1,6 @@
+use reversi_engine::board::Board;
+use reversi_engine::moves;
+use reversi_engine::types::{Color, Position};
 use serde_json::Value;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -5,32 +8,40 @@ use std::process::{Command, Stdio};
 const INITIAL: &str = "...........................WB......BW...........................";
 
 #[test]
-fn explicit_baseline_preserves_advisor_scores_with_its_own_identity() {
+fn explicit_v2_baseline_overrides_default_during_midgame() {
+    let (board, side) = midgame_position();
     let settings = [
         "--advisor-analysis",
         "--opening-depth",
         "2",
         "--node-limit-only",
-        "10000",
+        "1000000",
     ];
-    let (ok, expected) = invoke(&settings);
+    let (ok, expected) = invoke_position(&settings, &board, side);
     assert!(ok);
     let mut profiled = settings.to_vec();
     profiled.extend([
         "--strategic-profile",
         concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../models/strategic/baseline-v1.json"
+            "/../../models/strategic/baseline-v2.json"
         ),
     ]);
-    let (ok, actual) = invoke(&profiled);
+    let (ok, actual) = invoke_position(&profiled, &board, side);
     assert!(ok);
     let mut expected: Value = serde_json::from_str(&expected).unwrap();
     let mut actual: Value = serde_json::from_str(&actual).unwrap();
     let default_config_id = expected.as_object_mut().unwrap().remove("config_id");
     let baseline_config_id = actual.as_object_mut().unwrap().remove("config_id");
     assert_ne!(default_config_id, baseline_config_id);
-    assert_eq!(actual, expected);
+    assert_ne!(
+        actual["scores"], expected["scores"],
+        "default={expected}, baseline={actual}"
+    );
+    assert_eq!(actual["board"], expected["board"]);
+    assert_eq!(actual["side"], expected["side"]);
+    assert_eq!(actual["outcome"], expected["outcome"]);
+    assert_eq!(actual["completed_depth"], expected["completed_depth"]);
 }
 
 #[test]
@@ -86,6 +97,30 @@ fn maximum_match_and_advisor_settings_remain_budget_bounded() {
 
 fn invoke(args: &[&str]) -> (bool, String) {
     invoke_position(args, INITIAL, "B")
+}
+
+fn midgame_position() -> (String, &'static str) {
+    let mut board = Board::new();
+    let mut turn = Color::Black;
+    while board.count(Color::Black) + board.count(Color::White) < 24 {
+        let legal = moves::legal_moves(&board, turn);
+        if legal == 0 {
+            turn = turn.opponent();
+            continue;
+        }
+        board = moves::make_move(
+            &board,
+            turn,
+            Position::from_bit_index(legal.trailing_zeros() as u8),
+        );
+        turn = turn.opponent();
+    }
+    if moves::legal_moves(&board, turn) == 0 {
+        turn = turn.opponent();
+    }
+    assert_ne!(moves::legal_moves(&board, turn), 0);
+    let side = if turn == Color::Black { "B" } else { "W" };
+    (board.to_board_string().replace('\n', ""), side)
 }
 
 fn invoke_position(args: &[&str], board: &str, side: &str) -> (bool, String) {
