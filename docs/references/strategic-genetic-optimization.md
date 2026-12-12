@@ -941,3 +941,12 @@ XOT は12石の盤面から始まるため、行1〜8の係数を固定する。
 - manifest payload digest: `d7053283d83c0c968e65bcaf159fc1f3785af2d84deef578779aaaa4a0ed53a0`
 - verified report payload digest: `cc86872fdbde249cda999490939f1b293e4055f4cf748d15ca16e6dd53fec8ea`
 - report.json SHA-256: `fb638be5ba582f969cb3dd1ae037faecc6f7f46ea2d20b8c54b4f2d91d6fc11b`
+
+#### 37. `mountain` 16–50、係数 +1
+
+- 結果: 50勝2分48敗、得点率 51.0%、ペア単位95%区間 50.0%〜53.0%、失敗 0局。
+- 標準/XOT: 50.0% / 52.0%。候補黒/白: 55.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 390/1750、合法手で非ゼロ 390/1750。
+- manifest payload digest: `7d2801716f60cf808905552387f90b7bb0d10b77621dfe20f27d54fbe3701eed`
+- verified report payload digest: `91df822bf59804d6fd705bef8834ebc7cd979e60ce24afe961dff2f93f66be51`
+- report.json SHA-256: `2ac059b193a29435053eed1d9efb483034adef311ccc3ca97785aef4a9f3e5ca`
