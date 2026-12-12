@@ -205,6 +205,16 @@ Python 探索でも照合した。終局の55黒・7白・2空きを `winner-emp
 - `report.json` SHA-256: `10403604e9521c5162f384cccf925e4075f93f05e126da60f19c3e8c023bb7eb`
 - CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
 
+次に `potential_mobility` 単独を係数 `+1`、着手16〜35で評価した。20局は9勝0分11敗、
+得点9/20（45%）で継続条件に届かず、規定どおり停止した。標準初期盤の先行10ペアのみで、
+XOTを含む100局判定ではない。特徴寄与は200観測中183件で非ゼロ、20〜24手目に
+着手変化の例があった。失敗局は0件。係数+1のこの設定は中盤の改善を示さなかった。
+
+- 保存先: `.local/reversi-ai-runs/0072-potential-mobility-mid/card`
+- manifest digest: `56c429a91ebe5dd9f7f765093776ec2b9f6be0309a214d6e33cbfae1f9926235`
+- `report.json` SHA-256: `1457bac85e9edb3e150c25a7e676e97bb10d89af76bd763963bf00be3795c71e`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
 序中盤の Oracle 推定が必要なら、通常棋譜から異なる盤面を12〜24件選ぶ。
 選定ファイルは `game`（カード上の対局 ID）、`empties`（着手直前の空き数）、
 `case`（`example`、`counterexample` または `control`）、`reason` のオブジェクト配列。
