@@ -20,3 +20,6 @@ godot/.nomedia
 # OS
 .DS_Store
 Thumbs.db
+
+# Local Strategic coefficient trial evidence
+/.local/reversi-ai-runs/0074-strategic-parameter-tuning/

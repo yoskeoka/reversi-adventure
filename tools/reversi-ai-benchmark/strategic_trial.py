@@ -23,7 +23,9 @@ benchmark, report, seats = league.benchmark, league.report, league.seats
 training, require = league.training, league.require
 VERSION = "strategic-trial-v1"
 PAIRS = 25
-BLOCKS = ("tuning", "confirmation")
+LEGACY_BLOCKS = ("tuning", "confirmation")
+COEFFICIENT_CONFIRMATION = "coefficient-confirmation"
+BLOCKS = (*LEGACY_BLOCKS, COEFFICIENT_CONFIRMATION)
 LEGACY_SOURCES = (*v2.SOURCES, "tools/reversi-ai-benchmark/strategic_trial.py")
 SOURCES = (*LEGACY_SOURCES,
            "tools/reversi-ai-benchmark/strategic_trial_diagnostics.py",
@@ -49,20 +51,27 @@ class Progress:
             self.emit("progress")
 
 
-def select_allocation(path):
+def allocation_blocks(block):
+    if block == COEFFICIENT_CONFIRMATION:
+        return (*LEGACY_BLOCKS, COEFFICIENT_CONFIRMATION)
+    return LEGACY_BLOCKS
+
+
+def select_allocation(path, block="tuning"):
+    blocks = allocation_blocks(block)
     ga = model.preset("measurement-v2")
     before_judgment = ga["tuning_openings"] + ga["comparison_openings"]
     reserved = 2 * ga["judgment_openings"]
     selected = league.select_xot(path, {
         "seed": ga["opening_seed"], "tuning_count": before_judgment,
-        "decision_count": reserved + PAIRS * len(BLOCKS),
+        "decision_count": reserved + PAIRS * len(blocks),
     })
     allocation = {
         "ga_judgment": selected[before_judgment:before_judgment + reserved],
     }
     start = before_judgment + reserved
-    for block in BLOCKS:
-        allocation[block] = selected[start:start + PAIRS]
+    for group in blocks:
+        allocation[group] = selected[start:start + PAIRS]
         start += PAIRS
     return allocation
 
@@ -83,11 +92,15 @@ def profile_changes(baseline, candidate):
     return changes
 
 
-def make_frames(manifest):
-    openings = manifest["allocation"][manifest["block"]]
+def trial_frames(block, openings):
     standard = league.opening("standard", "reference", None, "", 0)
-    frames = model._card("trial", manifest["block"], standard, openings, range(PAIRS),
-                         None, None, "candidate", "baseline")
+    return model._card("trial", block, standard, openings, range(PAIRS),
+                       None, None, "candidate", "baseline")
+
+
+def make_frames(manifest):
+    block = manifest["block"]
+    frames = trial_frames(block, manifest["allocation"][block])
     profiles = {key: manifest["inputs"][key] for key in ("candidate", "baseline")}
     return [v2.bind(frame, manifest, profiles) for frame in frames]
 
@@ -120,7 +133,8 @@ def validate_manifest(manifest):
             "trial coefficient difference disagrees with profiles")
     keys, lines = set(), set()
     ga = model.preset("measurement-v2")
-    counts = {"ga_judgment": 2 * ga["judgment_openings"], **dict.fromkeys(BLOCKS, PAIRS)}
+    blocks = allocation_blocks(manifest["block"])
+    counts = {"ga_judgment": 2 * ga["judgment_openings"], **dict.fromkeys(blocks, PAIRS)}
     require(manifest["allocation"].keys() == counts.keys(), "invalid trial opening allocation")
     for group, count in counts.items():
         rows = manifest["allocation"][group]
@@ -132,10 +146,17 @@ def validate_manifest(manifest):
                     "trial opening overlaps another block or does not replay")
             keys.add(row["key"])
             lines.add(line)
+    standard_seeds = set()
+    for block in blocks:
+        seeds = {frame["pair_seed"] for frame in trial_frames(block, manifest["allocation"][block])
+                 if frame["opening"]["kind"] == "standard"}
+        require(len(seeds) == PAIRS and standard_seeds.isdisjoint(seeds),
+                "trial standard pair seeds overlap")
+        standard_seeds.update(seeds)
     require(manifest["games"] == make_frames(manifest), "trial game table differs from its frozen inputs")
 
 
-def prepare(args):
+def prepare(args, *, xot=None):
     output = args.output.resolve()
     with benchmark.exclusive_lock(output):
         require(not any(path.name != ".lock" for path in output.iterdir()), "output is already in use")
@@ -143,14 +164,14 @@ def prepare(args):
         require(os.access(cli["path"], os.X_OK), "CLI is not executable")
         inputs = {"cli": dict(cli, source_commit=args.cli_source_commit),
                   "baseline": v2.profile_identity(args.baseline), "candidate": v2.profile_identity(args.candidate),
-                  "xot": league.file_identity(league.XOT),
+                  "xot": league.file_identity(league.XOT if xot is None else xot),
                   "coefficient_evidence": (league.file_identity(args.coefficient_evidence)
                                            if args.coefficient_evidence else None)}
         manifest = {
             "version": VERSION, "score_contract": training.SCORE_CONTRACT, "output": str(output),
             "block": args.block, "hypothesis": args.hypothesis, "target": target(args.root_start, args.root_end),
             "changes": profile_changes(inputs["baseline"]["normalized"], inputs["candidate"]["normalized"]),
-            "inputs": inputs, "allocation": select_allocation(Path(inputs["xot"]["path"])),
+            "inputs": inputs, "allocation": select_allocation(Path(inputs["xot"]["path"]), args.block),
             "settings": {"search": model.preset("measurement-v2")["search"]},
             "host": league.host_identity(),
             "producer": dict(league.source_identity(SOURCES), commit=league.source_commit()),
@@ -178,7 +199,8 @@ def verify_inputs(output, manifest):
         item = inputs[name]
         require(v2.profile_identity(Path(item["path"])) == item, f"{name} input changed")
     require(os.access(inputs["cli"]["path"], os.X_OK), "CLI is not executable")
-    require(select_allocation(Path(inputs["xot"]["path"])) == manifest["allocation"], "trial XOT allocation changed")
+    require(select_allocation(Path(inputs["xot"]["path"]), manifest["block"]) == manifest["allocation"],
+            "trial XOT allocation changed")
 
 
 def compact_record(manifest, game, record):

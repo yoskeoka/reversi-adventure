@@ -2,7 +2,9 @@
 
 from argparse import Namespace
 from contextlib import ExitStack, redirect_stderr
+from copy import deepcopy
 from functools import lru_cache
+import gzip
 import io
 import json
 from pathlib import Path
@@ -68,6 +70,67 @@ class StrategicTrialTests(unittest.TestCase):
         self.assertEqual(manifest["changes"], [
             {"phase": phase, "feature": "openness", "before": 0, "after": 5} for phase in range(1, 4)
         ])
+
+    def test_legacy_manifest_verifies_offline_and_preserves_schedule(self):
+        # Prepared and checkpointed at zero games by c4f93b298d1a, before the new block.
+        source = Path(__file__).with_name("fixtures") / "strategic-trial-legacy-v1.json.gz"
+        with gzip.open(source, "rt", encoding="utf-8") as stream:
+            fixture = json.load(stream)
+        legacy = fixture["manifest"]
+        self.output.mkdir()
+        for name, record in fixture.items():
+            trial.benchmark.atomic_write(self.output / f"{name}.json", record)
+        with patch.object(trial.seats, "play_game", side_effect=AssertionError("offline verification started CLI")):
+            self.assertEqual(trial.verify(Namespace(output=self.output)), fixture["report"])
+
+        self.output = self.output.with_name("fresh")
+        self.prepare()
+        fresh, _, _ = trial.load_card(self.output)
+        self.assertEqual(fresh["allocation"], legacy["allocation"])
+        schedule_fields = ("id", "opening", "candidate_side", "selection")
+        for game, old in zip(fresh["games"], legacy["games"], strict=True):
+            self.assertEqual([game[key] for key in schedule_fields], [old[key] for key in schedule_fields])
+
+    def test_coefficient_confirmation_extends_allocation_with_disjoint_openings_and_seeds(self):
+        manifests = {}
+        for block in (*trial.LEGACY_BLOCKS, trial.COEFFICIENT_CONFIRMATION):
+            self.output = self.output.with_name(block)
+            self.assertEqual(self.prepare(block)["games"], 100)
+            manifest, _, _ = trial.load_card(self.output)
+            trial.verify_inputs(self.output, manifest)
+            manifests[block] = manifest
+
+        old = manifests["tuning"]["allocation"]
+        self.assertEqual(manifests["confirmation"]["allocation"], old)
+        new = manifests[trial.COEFFICIENT_CONFIRMATION]["allocation"]
+        self.assertEqual(new, trial.select_allocation(trial.league.XOT, trial.COEFFICIENT_CONFIRMATION))
+        self.assertEqual({group: new[group] for group in old}, old)
+        self.assertEqual(set(new) - set(old), {trial.COEFFICIENT_CONFIRMATION})
+        for field in ("line_id", "key"):
+            old_keys = {row[field] for rows in old.values() for row in rows}
+            new_keys = {row[field] for row in new[trial.COEFFICIENT_CONFIRMATION]}
+            self.assertEqual(len(new_keys), 25)
+            self.assertTrue(new_keys.isdisjoint(old_keys))
+        seeds = [{game["pair_seed"] for game in manifest["games"] if game["opening"]["kind"] == "standard"}
+                 for manifest in manifests.values()]
+        self.assertEqual([len(group) for group in seeds], [25, 25, 25])
+        self.assertEqual(len(set.union(*seeds)), 75)
+
+        confirmation = manifests[trial.COEFFICIENT_CONFIRMATION]
+        for tampered in ("missing-block", "overlapping-opening", "game-table"):
+            with self.subTest(tampered=tampered):
+                changed = deepcopy(trial.v2.unseal(confirmation))
+                if tampered == "missing-block":
+                    del changed["allocation"]["confirmation"]
+                    error = "invalid trial opening allocation"
+                elif tampered == "overlapping-opening":
+                    changed["allocation"][trial.COEFFICIENT_CONFIRMATION][0] = old["tuning"][0]
+                    error = "trial opening overlaps another block"
+                else:
+                    changed["games"][0]["candidate_side"] = "W"
+                    error = "trial game table differs"
+                with self.assertRaisesRegex(trial.benchmark.BenchmarkError, error):
+                    trial.validate_manifest(trial.v2.sealed(changed))
 
     def test_pauses_resumes_and_replays_without_engine(self):
         self.stack.enter_context(patch.object(trial, "PAIRS", 2))

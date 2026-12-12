@@ -1255,3 +1255,23 @@ confirmation manifest digest は `5b0f8e7d086147533b3c01ca38bd930d93737c02d5f0b2
 各カードの `candidate-v2.json`、prepared manifest、入力CLI、baseline、棋譜、verified `report.json` と `verified-report.json` は worktree 内の `.local/reversi-ai-runs/0073-strategic-feature-ablation/` に保持し、コミットしない。全ファイルの SHA-256 inventory は同ディレクトリの `SHA256SUMS`、構造化集計は `summary.json`、固定入力は `inputs.json` にある。screen の共通 tuning opening allocation の SHA-256 は `8edb5db856d359185fae0c557730318eccb2ab91965713414b18b34df3abc66d`。confirmation allocation はこれと異なる。
 
 24件の同時screenには多重比較がある。100局/カードの区間が50%を含む場合は差を確定できず、区間が50%を外れていても選択後のscreen結果だけを独立した強さの証拠としない。唯一の独立confirmationも100局で不確定だった。これらの測定から既定プロファイルを変更せず、低得点の除去カードが示す「現係数を調整する」仮説は次の小規模な係数試行で個別に検証する。
+
+### 0074 既存係数の近傍比較
+
+リポジトリのルートから次の1コマンドで、release CLI のビルド、22カード各100局の測定と照合、
+条件を満たした全候補の選定と候補ごとの独立100局の確認まで続けて実行する。
+測定は2,200〜4,400局となる。
+
+```sh
+python3 tools/reversi-ai-benchmark/strategic_parameter_tuning.py
+```
+
+中断後は同じコマンドで再開する。ローカルの測定環境と出力を保持し、実装や入力を変更した場合は
+記録元のソースと入力を復元する。出力は
+`.local/reversi-ai-runs/0074-strategic-parameter-tuning/` に保存される。
+`summary.json` で全カードの成績、選定、確認判定を参照できる。カードごとの
+`verified-report.json` には特徴の露出と寄与、ノード、完了深さ、代表局面、失敗履歴、棋譜の
+digest がある。入力、マニフェスト、棋譜、検証済み報告のファイル SHA-256 は
+`SHA256SUMS` にまとめる。
+
+人間による測定後、計画0074に従って、カード別の検証済み成績と判定、独立確認の結果をここに追記する。
