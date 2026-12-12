@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 const INITIAL: &str = "...........................WB......BW...........................";
 
 #[test]
-fn bundled_profile_preserves_the_advisor_response() {
+fn explicit_baseline_preserves_advisor_scores_with_its_own_identity() {
     let settings = [
         "--advisor-analysis",
         "--opening-depth",
@@ -25,6 +25,11 @@ fn bundled_profile_preserves_the_advisor_response() {
     ]);
     let (ok, actual) = invoke(&profiled);
     assert!(ok);
+    let mut expected: Value = serde_json::from_str(&expected).unwrap();
+    let mut actual: Value = serde_json::from_str(&actual).unwrap();
+    let default_config_id = expected.as_object_mut().unwrap().remove("config_id");
+    let baseline_config_id = actual.as_object_mut().unwrap().remove("config_id");
+    assert_ne!(default_config_id, baseline_config_id);
     assert_eq!(actual, expected);
 }
 

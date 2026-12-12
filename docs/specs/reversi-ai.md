@@ -634,7 +634,11 @@ successful report or alter its bytes.
 
 ### StrategicEvaluator
 
-Hand-tuned weights based on known Othello strategy. Evaluates:
+Hand-tuned weights based on known Othello strategy. The default uses the
+extended profile documented below; the six legacy weights remain the same as
+the frozen baseline, with `frontier=10` added for phases 4–7. Explicit
+`with_profile` and `--strategic-profile` selections keep using the supplied
+profile. Evaluates:
 
 - **Corner control**: +/- for each corner owned/opponent-owned. Penalizes C-squares and X-squares adjacent to empty corners.
 - **Stability**: Counts stable discs (can never be flipped). Corner-anchored stability propagation.
@@ -648,8 +652,8 @@ Hand-tuned weights based on known Othello strategy. Evaluates:
 ### Strategic プロファイルリーグ
 
 - バージョン付き JSON は、`corner_control`、`stability`、`mobility`、`edge_control`、`parity`、`piece_count` の整数係数を着手番号 1〜60 それぞれに持つ。静的評価の対象盤面の占有数 − 3 を 1〜60 に収めて行を選ぶ。パスでは同じ行を使い、探索による終局採点は `winner-empty-v1` を使う。石差の適用は現行どおり 51 石から。係数変更は既存の特徴定義を変更しない。
-- 全 60 行が `(100,20,10,5,15,1)` の基準プロファイルを同梱する。Rust の共有評価器と CLI の `--strategic-profile PATH` で明示選択する。指定なしの Strategic、既存 CLI 引数・Advisor 出力と、基準表による因子・評価・探索結果の互換性を確認する。不明な版、欠落・重複行、未知の特徴、非整数、範囲外、他評価器との組み合わせを起動前に拒否する。係数は −10,000〜10,000 とする。JSON の最上位は `version: 1` と `rows`。各行は `move` と上記6係数を持つ。行順によらず `move` 昇順に正規化する。隅所有は 30、空き隅に隣接する C は −12、X は −15 を所有側に適用し、係数を乗じてから 30 でゼロ方向に整数除算する。隅項の除算前の積は最大 1,560,000。残り5項の未加重絶対値上限は 60、64、24、1、64 なので、合計の絶対値は 2,182,000 以下。符号反転と ±1 の窓操作、評価値の差と 1 の加算も `i32` 内に収まる。
-- manifest にファイル SHA-256 と版・行順・全係数を含む正規化 identity を保存する。重みが異なるプロファイルのヒューリスティック TT と Advisor の設定 ID を分ける。同じ評価意味を持つ基準表と既定値は既存の fingerprint を共有する。終局・完全読みには重みを適用しない。
+- 全 60 行が `(100,20,10,5,15,1)` の基準プロファイルを同梱し、`models/strategic/baseline-v2.json` を凍結比較用として保持する。Rust の共有評価器と CLI の `--strategic-profile PATH` で明示選択する。指定なしの Strategic は次節の拡張既定プロファイルを使い、基準表は明示指定で従来の因子・評価・探索結果を再現する。不明な版、欠落・重複行、未知の特徴、非整数、範囲外、他評価器との組み合わせを起動前に拒否する。係数は −10,000〜10,000 とする。JSON の最上位は `version: 1` と `rows`。各行は `move` と上記6係数を持つ。行順によらず `move` 昇順に正規化する。隅所有は 30、空き隅に隣接する C は −12、X は −15 を所有側に適用し、係数を乗じてから 30 でゼロ方向に整数除算する。隅項の除算前の積は最大 1,560,000。残り5項の未加重絶対値上限は 60、64、24、1、64 なので、合計の絶対値は 2,182,000 以下。符号反転と ±1 の窓操作、評価値の差と 1 の加算も `i32` 内に収まる。
+- manifest にファイル SHA-256 と版・行順・全係数を含む正規化 identity を保存する。重みが異なるプロファイルのヒューリスティック TT と Advisor の設定 ID を分ける。基準プロファイルは従来の fingerprint を共有し、重みが異なる既定プロファイルは別の fingerprint を持つ。終局・完全読みには重みを適用しない。
 
 固定ノード比較に使う CLI の `--node-limit-only N` は正整数を受け取り、既存の `SearchBudget::with_node_limit_only` を選ぶ。既定の 30 秒制限を付けず、`--time-limit-ms`、`--node-limit`、`--unbounded-search` との併用をエラーにする。既存の `--node-limit` は時間制限との併用を維持する。各席の manifest に予算方式（`nodes-only`、`wall-clock`、`oracle-profile`）と実効値・外部ウォッチドッグを記録し、起動引数と照合する。
 
@@ -666,9 +670,18 @@ Hand-tuned weights based on known Othello strategy. Evaluates:
 盤面評価は6つの既存項と下表の盤面項の積和。従来の隅項は係数乗算後に 30 でゼロ方向に
 整数除算する。石差は51石から適用する。候補手項の積和は、同じ深さで比較したルートの
 ヒューリスティック値に加える。0 は寄与なし、負の係数は寄与の向きを逆にする。
-スコアは既存と同じヒューリスティック点を使う。v1 と既定値は従来の形式・経路を使う。
-v2 の全追加係数が0で、全区間の既存係数が基準値なら、既定の評価・探索結果および
-評価文脈 fingerprint と一致する。それ以外の v2 の fingerprint は版と区間順の全係数で決まる。
+スコアは既存と同じヒューリスティック点を使う。v1 は従来の形式・経路を使う。
+既定値は `models/strategic/default-v2.json` の拡張プロファイルであり、凍結した
+`models/strategic/baseline-v2.json` から phases 4〜7（着手16〜35）の `frontier` だけを
+`+10` に変更する。それ以外の係数は全区間で基準値と同じ。既定プロファイルは指定なしの
+`StrategicEvaluator` と `Default` が使い、`--strategic-profile PATH` または明示的な
+`with_profile` は選択されたプロファイルを使う。基準プロファイルの評価文脈 fingerprint は
+従来どおり共有し、新しい既定値の fingerprint は基準と異なる。v2 の fingerprint は版と
+区間順の全係数で決まる。
+
+既定値の `frontier=+10` は0071の51カード同時スイープから選ばれた暫定変更である。同じ
+スイープ内の得点率・区間はカード選択による多重比較を考慮しないため、独立した強さの確認とは
+みなさない。
 
 特徴の幾何と対照局面は [手筋カタログ](../references/reversi-ai-tactics-catalog.md) を参照する。
 盤面項は評価色、候補手項はルートの手番色から見た値。下表の条件を満たさない観測は0。
