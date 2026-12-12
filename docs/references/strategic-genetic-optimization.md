@@ -248,6 +248,17 @@ XOTでは425観測中7件だけが非ゼロで、代表ルートの着手変化�
 - `report.json` SHA-256: `350883c81c04e78c55c66ea777d91a8284cd64b59a6535eb45bbe82a8791c81e`
 - CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
 
+対照として `even_region_access` も係数 `+1`、着手41〜48で単独評価した。先行20局は
+11/20点で継続条件を満たし、100局を完了。結果は50勝2分48敗、得点率51.0%
+（95%区間50〜53%）。標準は26勝0分24敗（52%）、XOTは24勝2分24敗（50%）。200観測中
+80件で寄与が非ゼロだったが、代表ルートの着手変化はなかった。区間は50%を含み、改善は
+確認できない。odd/evenのどちらも単独係数+1では強さの根拠にならなかった。失敗局は0件。
+
+- 保存先: `.local/reversi-ai-runs/0076-even-region-access/card`
+- manifest digest: `dea79b7190d6a8486ed52ee2b6cd5e6e87c81ec9dc310af3c5e7b21ad21a8866`
+- `report.json` SHA-256: `3d780500061703abe56a0cad80307bc318d8c04a0761cb12b59750c7eaecfcad`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
 序中盤の Oracle 推定が必要なら、通常棋譜から異なる盤面を12〜24件選ぶ。
 選定ファイルは `game`（カード上の対局 ID）、`empties`（着手直前の空き数）、
 `case`（`example`、`counterexample` または `control`）、`reason` のオブジェクト配列。
