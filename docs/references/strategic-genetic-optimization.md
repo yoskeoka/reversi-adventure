@@ -215,6 +215,17 @@ XOTを含む100局判定ではない。特徴寄与は200観測中183件で非�
 - `report.json` SHA-256: `1457bac85e9edb3e150c25a7e676e97bb10d89af76bd763963bf00be3795c71e`
 - CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
 
+`corner_access` は係数 `+1`、着手1〜25で評価した。先行20局は10/20点で継続条件を
+満たしたため、100局まで完了した。結果は49勝2分49敗、得点率50.0%で、改善は確認できない。
+標準は25勝0分25敗、XOTは24勝2分24敗。標準の625観測では特徴値・寄与とも非ゼロが0件、
+XOTでは425観測中7件だけが非ゼロで、代表ルートの着手変化はなかった。早い着手範囲では
+係数+1のcorner accessはほぼ働かなかった。失敗局は0件。
+
+- 保存先: `.local/reversi-ai-runs/0073-corner-access-early/card`
+- manifest digest: `0e3b8cdcadfd84042a2251f0be41f8399511d8cd76f84e1b3b69e28071cce605`
+- `report.json` SHA-256: `7a53acab20b0fcc3000663cfa46cf696359a1f3c87381419d0fbe88f746b7e54`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
 序中盤の Oracle 推定が必要なら、通常棋譜から異なる盤面を12〜24件選ぶ。
 選定ファイルは `game`（カード上の対局 ID）、`empties`（着手直前の空き数）、
 `case`（`example`、`counterexample` または `control`）、`reason` のオブジェクト配列。
