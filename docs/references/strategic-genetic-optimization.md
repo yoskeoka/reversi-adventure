@@ -226,6 +226,17 @@ XOTでは425観測中7件だけが非ゼロで、代表ルートの着手変化�
 - `report.json` SHA-256: `7a53acab20b0fcc3000663cfa46cf696359a1f3c87381419d0fbe88f746b7e54`
 - CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
 
+中盤の `frontier` は係数 `+1`、着手16〜35で評価した。先行20局が10/20点だったため
+100局まで続行した。結果は54勝3分43敗、得点率55.5%（95%区間48.5〜62.5%）。標準は
+28勝0分22敗（56%）、XOTは26勝3分21敗（55%）。500観測中448件で寄与が非ゼロとなり、
+17〜24手目の着手変化を確認した。失敗局は0件。区間は50%を含むため改善確定ではないが、
+独立した確認試験に進める候補として残す。
+
+- 保存先: `.local/reversi-ai-runs/0074-frontier-mid/card`
+- manifest digest: `e6a23e1ffac6eae6768dfefc33fa9f9b85cc6b83dd634bb4b28bce973cfdc70a`
+- `report.json` SHA-256: `3b70864671cd7012b1a79e782cc28b70459df2feb97ce2868be9c46dc38a4cda`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
 序中盤の Oracle 推定が必要なら、通常棋譜から異なる盤面を12〜24件選ぶ。
 選定ファイルは `game`（カード上の対局 ID）、`empties`（着手直前の空き数）、
 `case`（`example`、`counterexample` または `control`）、`reason` のオブジェクト配列。
