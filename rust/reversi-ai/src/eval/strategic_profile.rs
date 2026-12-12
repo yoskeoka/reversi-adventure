@@ -187,6 +187,11 @@ pub struct StrategicProfile {
 }
 
 impl StrategicProfile {
+    pub(super) fn default_profile() -> Self {
+        Self::from_json(include_str!("../../../../models/strategic/default-v2.json"))
+            .expect("bundled default Strategic profile must be valid")
+    }
+
     /// Whether this profile has five-move phases and extended features.
     pub fn is_extended(&self) -> bool {
         matches!(self.rows, ProfileRows::Phases(_))
@@ -407,6 +412,9 @@ pub(super) mod tests {
 
     pub(in crate::eval) const PHASE_BASELINE_JSON: &str =
         include_str!("../../../../models/strategic/baseline-v2.json");
+
+    pub(in crate::eval) const DEFAULT_PHASE_JSON: &str =
+        include_str!("../../../../models/strategic/default-v2.json");
 
     pub(in crate::eval) fn baseline_document() -> Value {
         serde_json::from_str(BASELINE_JSON).unwrap()

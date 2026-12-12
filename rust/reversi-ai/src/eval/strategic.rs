@@ -101,7 +101,9 @@ impl Default for StrategicEvaluator {
 
 impl StrategicEvaluator {
     pub fn new() -> Self {
-        Self { profile: None }
+        Self {
+            profile: Some(StrategicProfile::default_profile()),
+        }
     }
 
     /// Evaluate the existing features with the specified weights.
@@ -412,7 +414,7 @@ mod tests {
     use super::*;
     use crate::config::{AiConfig, DecisionMoveConfig};
     use crate::eval::strategic_profile::tests::{
-        baseline_document, BASELINE_JSON, PHASE_BASELINE_JSON,
+        baseline_document, BASELINE_JSON, DEFAULT_PHASE_JSON, PHASE_BASELINE_JSON,
     };
     use crate::search::{SearchBudget, SearchEngine, SearchOutcome};
     use reversi_engine::types::Position;
@@ -461,42 +463,92 @@ mod tests {
     }
 
     #[test]
-    fn bundled_baselines_preserve_factors_scores_and_search() {
-        for profile in [BASELINE_JSON, PHASE_BASELINE_JSON] {
-            assert_baseline_compatibility(profile);
-        }
-    }
-
-    fn assert_baseline_compatibility(profile: &str) {
+    fn explicit_baselines_preserve_factors_scores_and_search() {
         let baseline =
-            StrategicEvaluator::with_profile(StrategicProfile::from_json(profile).unwrap());
-        let default = StrategicEvaluator::new();
-        assert_eq!(default.context_fingerprint(), 0x238c_c8ff_396a_d652);
+            StrategicEvaluator::with_profile(StrategicProfile::from_json(BASELINE_JSON).unwrap());
+        let phase_baseline = StrategicEvaluator::with_profile(
+            StrategicProfile::from_json(PHASE_BASELINE_JSON).unwrap(),
+        );
         assert_eq!(
             baseline.context_fingerprint(),
-            default.context_fingerprint()
+            phase_baseline.context_fingerprint()
         );
-
         let mut baseline_search = SearchEngine::new();
-        let mut default_search = SearchEngine::new();
+        let mut phase_search = SearchEngine::new();
         let settings = AiConfig::new(2, 2, 2).with_exact_solver_empty_squares(4);
         for board in sample_positions().into_iter().chain([one_move_left()]) {
             for color in [Color::Black, Color::White] {
-                let actual = baseline.evaluate(&board, color);
-                let expected = default.evaluate(&board, color);
+                let expected = baseline.evaluate(&board, color);
+                let actual = phase_baseline.evaluate(&board, color);
                 assert_eq!(
                     factor_values(actual.factors),
                     factor_values(expected.factors)
                 );
                 assert_eq!(actual.score, expected.score);
 
-                let actual = baseline_search.search(&board, color, &baseline, &settings);
-                let expected = default_search.search(&board, color, &default, &settings);
+                let expected = baseline_search.search(&board, color, &baseline, &settings);
+                let actual = phase_search.search(&board, color, &phase_baseline, &settings);
                 assert_eq!(actual.outcome, expected.outcome);
                 assert_eq!(actual.pv, expected.pv);
                 assert_eq!(actual.score, expected.score);
                 assert_eq!(actual.exact, expected.exact);
                 assert_eq!(actual.nodes_searched, expected.nodes_searched);
+            }
+        }
+    }
+
+    #[test]
+    fn default_uses_the_embedded_frontier_profile_and_distinct_fingerprint() {
+        let embedded = StrategicEvaluator::with_profile(
+            StrategicProfile::from_json(DEFAULT_PHASE_JSON).unwrap(),
+        );
+        let default = StrategicEvaluator::new();
+        let via_default_trait = StrategicEvaluator::default();
+        assert_eq!(
+            default.context_fingerprint(),
+            embedded.context_fingerprint()
+        );
+        assert_eq!(
+            default.context_fingerprint(),
+            via_default_trait.context_fingerprint()
+        );
+        assert_ne!(
+            default.context_fingerprint(),
+            StrategicProfile::from_json(PHASE_BASELINE_JSON)
+                .unwrap()
+                .fingerprint(),
+        );
+        for occupied in [18, 19, 38, 39] {
+            assert_eq!(
+                default.weights(occupied).coefficients(),
+                embedded.weights(occupied).coefficients(),
+            );
+            let default_phase = default.phase_weights(occupied).unwrap();
+            let embedded_phase = embedded.phase_weights(occupied).unwrap();
+            assert_eq!(default_phase.board, embedded_phase.board);
+            assert_eq!(default_phase.candidate, embedded_phase.candidate);
+        }
+        assert_eq!(default.phase_weights(18).unwrap().board[0], 0);
+        assert_eq!(default.phase_weights(19).unwrap().board[0], 10);
+        assert_eq!(default.phase_weights(38).unwrap().board[0], 10);
+        assert_eq!(default.phase_weights(39).unwrap().board[0], 0);
+        for board in sample_positions() {
+            for color in [Color::Black, Color::White] {
+                let expected = embedded.evaluate(&board, color);
+                let actual = default.evaluate(&board, color);
+                assert_eq!(actual.score, expected.score);
+                assert_eq!(
+                    factor_values(actual.factors),
+                    factor_values(expected.factors)
+                );
+                assert_eq!(
+                    default
+                        .strategic_board_features(&board, color)
+                        .map(|trace| trace.total),
+                    embedded
+                        .strategic_board_features(&board, color)
+                        .map(|trace| trace.total),
+                );
             }
         }
     }
@@ -508,7 +560,9 @@ mod tests {
         let custom = StrategicEvaluator::with_profile(
             StrategicProfile::from_json(&document.to_string()).unwrap(),
         );
-        let default = StrategicEvaluator::new();
+        let default = StrategicEvaluator::with_profile(
+            StrategicProfile::from_json(PHASE_BASELINE_JSON).unwrap(),
+        );
         for board in sample_positions().into_iter().chain([one_move_left()]) {
             let occupied = board.count(Color::Black) + board.count(Color::White);
             for color in [Color::Black, Color::White] {
