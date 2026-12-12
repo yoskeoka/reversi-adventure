@@ -175,6 +175,15 @@ jq '{stage, statistics, representative_roots, failures}' "$trial_dir/card-verifi
 本文に追記して個別コミットする。100局そろわないカード、失敗局、欠落ペア、
 不一致のある出力は評価結果として集計しない。
 
+
+### 0071 特徴係数スイープ結果
+
+51カードすべてが100局（標準50局、XOT 50局、50先後ペア）を完了し、保存棋譜と入力digestのオフライン検証に合格した。失敗局は0。全5,100局を通じたカード別得点率の単純平均は50.19%。ペア単位95%区間が50%を上回ったカードは2件、50%を下回ったカードは1件、50%を含むカードは48件だった。探索的な51比較に伴う多重比較があるため、区間が50%を上回った2カードも強さの確認や係数採用の根拠にはしない。
+
+対象特徴の値が候補側の選択着手で1%未満しか非ゼロにならなかったカードは9件（5件は0回）だった。低露出のカードは係数の効果を判定しにくく、特に対象特徴が現れなかったカードの得点率を特徴の有効性として解釈しない。
+
+0070で記録した+1の先行試行は、元の棋譜・バイナリ・マニフェストが実行環境になく検証できなかった。そのため、下記の+1カードは先行カードの継続ではなく、新しい凍結済み入力による独立した100局試行として記録する。先行試行の履歴と結果は変更しない。以下のmanifest digestはpayload digest、report digestは検証済みreportのpayload digestで、併記したreport.json SHA-256は保存ファイル自体のdigestである。各カードを個別に記録し、カードごとにコミットした。
+
 ### 序盤の打ち継ぎと局面の参照
 
 打ち継ぎでは、通常カードと同じ序盤を15着手目まで使い、両席を同じ Egaroucid level 12 に替える。
@@ -608,3 +617,462 @@ XOT は12石の盤面から始まるため、行1〜8の係数を固定する。
 
 共通比較で選んだ枠は `s6702-a`。独立判定の固定ノード・対現行 Strategic は
 得点率50.39%、95%区間45.12〜55.47%、基準55%。判定は `inconclusive`。
+
+#### 01. `frontier` 1–15、係数 +1
+
+- 結果: 50勝2分48敗、得点率 51.0%、ペア単位95%区間 45.0%〜58.0%、失敗 0局。
+- 標準/XOT: 52.0% / 50.0%。候補黒/白: 57.0% / 45.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 427/550、合法手で非ゼロ 427/550。
+- manifest payload digest: `08ca9629e0befb03fe411e1fe1ace79f26c7d19e1653680538e1e73b095b9dab`
+- verified report payload digest: `59c751372d6c4657e3121105322606ae6bbdcb710419cfe677af348c546fbf04`
+- report.json SHA-256: `a7d1c0197ef94b5cdd9bf1e5b9dcc413913b32f2ceb08e404c7a72e7caaa40c2`
+
+#### 02. `frontier` 1–15、係数 +5
+
+- 結果: 50勝4分46敗、得点率 52.0%、ペア単位95%区間 44.0%〜60.0%、失敗 0局。
+- 標準/XOT: 45.0% / 59.0%。候補黒/白: 50.0% / 54.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 451/550、合法手で非ゼロ 451/550。
+- manifest payload digest: `69739d4b3c6da3c796b2b27c6311d9842d90568e38b56a3227d7d15a15d3da74`
+- verified report payload digest: `524fce5361f075eca0bdd44f2a9b1ee571fe5d34bc1a1e2c78c47dd926e065f8`
+- report.json SHA-256: `eb512ed6ac59e2dcd93e43d2a8684e017f641f727d1e73357f430b569b788695`
+
+#### 03. `frontier` 1–15、係数 +10
+
+- 結果: 47勝6分47敗、得点率 50.0%、ペア単位95%区間 42.0%〜58.0%、失敗 0局。
+- 標準/XOT: 46.0% / 54.0%。候補黒/白: 48.0% / 52.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 447/550、合法手で非ゼロ 447/550。
+- manifest payload digest: `a20c2059074eb0f984437e261d6d488bca9401354a6f685dd0ffc2b0862bb256`
+- verified report payload digest: `6902112bbfb8ec181ead50aa760eb81f3f1ab2ef4b754cc907efb15a706b8cd9`
+- report.json SHA-256: `ca367adc46d8bf5080207262c53faab61d9facf56f126a45451c888347a34c7c`
+
+#### 04. `potential_mobility` 16–35、係数 +1
+
+- 結果: 53勝2分45敗、得点率 54.0%、ペア単位95%区間 46.5%〜61.5%、失敗 0局。
+- 標準/XOT: 54.0% / 54.0%。候補黒/白: 56.0% / 52.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 936/1000、合法手で非ゼロ 936/1000。
+- manifest payload digest: `6342196426450099f7b494845cbb0ea7e0f280757544486b83eea82c13edfa9a`
+- verified report payload digest: `a7b895a1bf9a8fece3cd7779bb3e1c406f764f265cdfca6944e40d0d15a01226`
+- report.json SHA-256: `4b43625bd8c63aa0c3a157f00b5805e40fd57ade9ae37c0d341eec44dc9167ba`
+
+#### 05. `potential_mobility` 16–35、係数 +5
+
+- 結果: 39勝0分61敗、得点率 39.0%、ペア単位95%区間 29.0%〜50.0%、失敗 0局。
+- 標準/XOT: 42.0% / 36.0%。候補黒/白: 46.0% / 32.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 949/1000、合法手で非ゼロ 949/1000。
+- manifest payload digest: `8b613d579e7567fb1b91f40036345ea0376784abc547a2aff44c2d806622ee8a`
+- verified report payload digest: `c4b24f4c5a056a4f6bd9bece280441b75c026ac76bdc1fe95625a621bcdf4d39`
+- report.json SHA-256: `eccdc8761f094e6d2c2cbf949c1904a25e7a85a47cd3a46d05ca255ec13d8852`
+
+#### 06. `potential_mobility` 16–35、係数 +10
+
+- 結果: 45勝1分54敗、得点率 45.5%、ペア単位95%区間 36.0%〜55.0%、失敗 0局。
+- 標準/XOT: 46.0% / 45.0%。候補黒/白: 45.0% / 46.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 976/1000、合法手で非ゼロ 976/1000。
+- manifest payload digest: `63b07c2bbb66d1f1f5d99fe9a9866f13a6e3e00b37a28b38c190072fc9764685`
+- verified report payload digest: `81a732e4abe9cb29990a1d453d3283b5673ee9d86fb0cd10dea6cba79edee143`
+- report.json SHA-256: `9db5b5bb166c677e5af1bb81e14af39a7fb3fe342249defb050636417274f8c1`
+
+#### 07. `corner_access` 1–25、係数 +1
+
+- 結果: 49勝2分49敗、得点率 50.0%、ペア単位95%区間 50.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 50.0%。候補黒/白: 53.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 7/1050、合法手で非ゼロ 7/1050。
+- manifest payload digest: `3522a8082d8deb2f1c15315472034240e22f97ca7cf3beac61a8e064bb8d0034`
+- verified report payload digest: `8d802e4ced083a431d6619c53cfcfe52f9d586616659ee45e6a7476c2a5a20ef`
+- report.json SHA-256: `8529844466f77b4096406c6f5ab9e86497d8ad484eafb1af92d72dda06c81025`
+
+#### 08. `corner_access` 1–25、係数 +5
+
+- 結果: 49勝2分49敗、得点率 50.0%、ペア単位95%区間 50.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 50.0%。候補黒/白: 53.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 7/1050、合法手で非ゼロ 7/1050。
+- manifest payload digest: `1f609d8ee2b1017c1fa739543bd13a52ba6386fd93003b7eeaca04e850f5c7df`
+- verified report payload digest: `3a3f252b0c223333c2acabfb93b7932059ad612f0edf293d33b66fc45b1aca6f`
+- report.json SHA-256: `5a5f5f7e40fde99a9eeb3b9ccfaaeba1c9c1d33a40a0099ec3cc785f72d28860`
+
+#### 09. `corner_access` 1–25、係数 +10
+
+- 結果: 50勝2分48敗、得点率 51.0%、ペア単位95%区間 50.0%〜53.0%、失敗 0局。
+- 標準/XOT: 50.0% / 52.0%。候補黒/白: 53.0% / 49.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 6/1050、合法手で非ゼロ 6/1050。
+- manifest payload digest: `93603f35bcdab2a288f773f7bc9226afadf8d1785c7e089f421c3de777c6e105`
+- verified report payload digest: `986cf60d7fa9874c738ce0bccca26d8ceac5efbf62493d1655fef284420c0be5`
+- report.json SHA-256: `70f7346d1e87d50ab577c9e5e994f334a8306e8a1b347b84f945abd987751450`
+
+#### 10. `frontier` 16–35、係数 +1
+
+- 結果: 53勝3分44敗、得点率 54.5%、ペア単位95%区間 48.5%〜61.0%、失敗 0局。
+- 標準/XOT: 54.0% / 55.0%。候補黒/白: 65.0% / 44.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 898/1000、合法手で非ゼロ 898/1000。
+- manifest payload digest: `d135e24b9aeef93fc17e2632e180eddbd8dd36a1a97a1b93eb13bcfe48cd1d58`
+- verified report payload digest: `c371b23c414b706303faa071b08603ada86f68b934134f6b3a0d15a6132884ec`
+- report.json SHA-256: `f7444991b6a8d27c613cc0e38f00cd22631b5c9dc3085bc17020ac8fc40238d5`
+
+#### 11. `frontier` 16–35、係数 +5
+
+- 結果: 57勝4分39敗、得点率 59.0%、ペア単位95%区間 52.5%〜65.5%、失敗 0局。
+- 標準/XOT: 53.0% / 65.0%。候補黒/白: 47.0% / 71.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 917/1000、合法手で非ゼロ 917/1000。
+- manifest payload digest: `14b156d1cac75775366c6ee9078d3aa05f17d076ae9981cab20f6fafc03fe25c`
+- verified report payload digest: `3f0c05dea54a47e6255b41742e646a33e383d149ea9527cb03660663c01893ec`
+- report.json SHA-256: `86a1b3c76317904ff457521d585d6cefb7465100558e12f0ab4556866beedda8`
+
+#### 12. `frontier` 16–35、係数 +10
+
+- 結果: 64勝5分31敗、得点率 66.5%、ペア単位95%区間 58.0%〜75.0%、失敗 0局。
+- 標準/XOT: 65.0% / 68.0%。候補黒/白: 67.0% / 66.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 962/1000、合法手で非ゼロ 962/1000。
+- manifest payload digest: `f313d5a93de0705f6a13005e1fd0171b7e2272db29c1198792bdcf6ea7915e29`
+- verified report payload digest: `7c05f91f15a43247ec8a41241940a4544a724d063e42b5a21fd8cecbda0dc80e`
+- report.json SHA-256: `bb818c01a2e1d76e0f92931dbfa8a75cc014170a68ae7dc33ca4b7b78c412a31`
+
+#### 13. `odd_region_access` 41–50、係数 +1
+
+- 結果: 48勝2分50敗、得点率 49.0%、ペア単位95%区間 47.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 48.0%。候補黒/白: 51.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 294/500、合法手で非ゼロ 294/500。
+- manifest payload digest: `28ab0a470ede9dfcf0c37f2c3de17cb5b4f6a18857ea1b8a5c4bc5688f62c6d0`
+- verified report payload digest: `8ebed10f5f715077acfde633d76279b114a3e1904715f555920fff1c49067051`
+- report.json SHA-256: `3a970a21ef867299d5348bc4f9e5bf811709b0bb41560f32b084eee75fae8a91`
+
+#### 14. `odd_region_access` 41–50、係数 +5
+
+- 結果: 47勝4分49敗、得点率 49.0%、ペア単位95%区間 43.5%〜54.5%、失敗 0局。
+- 標準/XOT: 50.0% / 48.0%。候補黒/白: 44.0% / 54.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 308/501、合法手で非ゼロ 308/501。
+- manifest payload digest: `79e1e8f69f46283417758bb1a330f4b6acfd98545f814daacca15db334300e68`
+- verified report payload digest: `e0b2dcf13d67d07bc7711a438966457b85bd0ee85f49346f37c2e4d4a3141b4e`
+- report.json SHA-256: `f37d6ec661dc7abb101828e810b962dedabac1a3ae06a59c8d87bad9c74f1483`
+
+#### 15. `odd_region_access` 41–50、係数 +10
+
+- 結果: 48勝4分48敗、得点率 50.0%、ペア単位95%区間 43.5%〜56.5%、失敗 0局。
+- 標準/XOT: 48.0% / 52.0%。候補黒/白: 42.0% / 58.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 310/502、合法手で非ゼロ 310/502。
+- manifest payload digest: `a824036bc10e238e279c180cd052ffcb5974bfe741046b65f94df243c359a021`
+- verified report payload digest: `26abba8840fde5a6a55d7272e9aec84105440bb2193b97d906d2fe6c90669343`
+- report.json SHA-256: `479e4a6167f0918b3c4d5e6b99939ca1c53e0d2f49676bc0b3edb900004b2f8b`
+
+#### 16. `even_region_access` 41–50、係数 +1
+
+- 結果: 50勝2分48敗、得点率 51.0%、ペア単位95%区間 50.0%〜53.0%、失敗 0局。
+- 標準/XOT: 52.0% / 50.0%。候補黒/白: 53.0% / 49.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 198/500、合法手で非ゼロ 198/500。
+- manifest payload digest: `2d911464b936a6483a953c4f29f9f2967d141795b778a1c091611057e28d2c2a`
+- verified report payload digest: `076566a4be277654b180a3885a9bc31022766d841535e668fcafa928bb6df02c`
+- report.json SHA-256: `5b8066b500aa07204e46fb5568d1818ceefd77f48257266f30a47844f342f9b0`
+
+#### 17. `even_region_access` 41–50、係数 +5
+
+- 結果: 53勝0分47敗、得点率 53.0%、ペア単位95%区間 50.0%〜57.0%、失敗 0局。
+- 標準/XOT: 54.0% / 52.0%。候補黒/白: 58.0% / 48.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 199/500、合法手で非ゼロ 199/500。
+- manifest payload digest: `b46ff9e8c1003d1383ea0c52e24eb67579886dcb1afcf626028d95a3ecad00d8`
+- verified report payload digest: `8bc0e84557ce42906a889b59091d8a35bee4d56c3b25e0bc4549f4413cb28d15`
+- report.json SHA-256: `ddf45a7ff2848e64b6daf3fcca01128515503633fcf9a326c1e97969ca0306da`
+
+#### 18. `even_region_access` 41–50、係数 +10
+
+- 結果: 53勝1分46敗、得点率 53.5%、ペア単位95%区間 48.0%〜59.0%、失敗 0局。
+- 標準/XOT: 56.0% / 51.0%。候補黒/白: 58.0% / 49.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 197/501、合法手で非ゼロ 197/501。
+- manifest payload digest: `6d3a3642f8a5fb17c21420ff69c01f6544b531d521421000ec2e1f5953b0d9c9`
+- verified report payload digest: `c4faf6f4e1c151e0bac15601d8fb715dfc0a0a309d951f3820fe8f40c7973164`
+- report.json SHA-256: `b4fd29b4b9830b49bceabce5d8b0995113b4aef6940c1c3aa817a990bc8576d0`
+
+#### 19. `potential_mobility` 1–15、係数 +1
+
+- 結果: 49勝4分47敗、得点率 51.0%、ペア単位95%区間 42.5%〜60.0%、失敗 0局。
+- 標準/XOT: 47.0% / 55.0%。候補黒/白: 55.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 470/550、合法手で非ゼロ 470/550。
+- manifest payload digest: `24f29ee45ec2baf96f933760441b3e7f8d10efb264db07faf4099e47d3042677`
+- verified report payload digest: `f509244657c12e330c8b44732eb3de097fcb8c66472e04c42ef3d35d41edc67a`
+- report.json SHA-256: `f99e18a523488ac8a8611204752292d37bec306b8009f59d63199401a095939d`
+
+#### 20. `potential_mobility` 1–15、係数 +5
+
+- 結果: 43勝4分53敗、得点率 45.0%、ペア単位95%区間 36.5%〜53.5%、失敗 0局。
+- 標準/XOT: 43.0% / 47.0%。候補黒/白: 53.0% / 37.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 470/550、合法手で非ゼロ 470/550。
+- manifest payload digest: `f701b9328671a8b47dba709e656a89191f3949cedf2f5abafdec053f6dfe18f7`
+- verified report payload digest: `1173f6c73d94cbf6842252a68e975e12c201fdb57a856b831458910d4159b26b`
+- report.json SHA-256: `2503eccb81e2affe44956f3b5568267a474115398200a6e68b769fc3011913a2`
+
+#### 21. `potential_mobility` 1–15、係数 +10
+
+- 結果: 38勝3分59敗、得点率 39.5%、ペア単位95%区間 31.5%〜47.5%、失敗 0局。
+- 標準/XOT: 26.0% / 53.0%。候補黒/白: 29.0% / 50.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 483/550、合法手で非ゼロ 483/550。
+- manifest payload digest: `0521b4ec374cff46eb439c3a4ec824c6e1f31ec4fec979ba05bc3e7904519273`
+- verified report payload digest: `91fc8158853036a6deb899478313d55f94ccf8083d3f654ff38fb503b3a1d880`
+- report.json SHA-256: `4e91d63b6ba709722504b6a6130500172baa6d585cc2965a63820ccc0d11ca7a`
+
+#### 22. `reserve_preserved` 41–50、係数 +1
+
+- 結果: 52勝2分46敗、得点率 53.0%、ペア単位95%区間 50.0%〜57.0%、失敗 0局。
+- 標準/XOT: 54.0% / 52.0%。候補黒/白: 59.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 406/500、合法手で非ゼロ 2990/3441。
+- manifest payload digest: `ca5ba7b38675864d3c2c6391225eac7b9892acff02854421f74a595f34e72a20`
+- verified report payload digest: `ae00327f776b1dabbfc1fd962bdd1be61b1d9b1363af2d37c065131413de6de2`
+- report.json SHA-256: `bef02e9929beb24c1f960f4102d9dea90778648118b66e0248fe8b4b083b572d`
+
+#### 23. `reserve_preserved` 41–50、係数 +5
+
+- 結果: 51勝2分47敗、得点率 52.0%、ペア単位95%区間 46.5%〜57.5%、失敗 0局。
+- 標準/XOT: 53.0% / 51.0%。候補黒/白: 57.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 417/500、合法手で非ゼロ 3028/3464。
+- manifest payload digest: `28e2dd4989a04432703936a9fd799d832b5c9750166408f501c89ba77a276c9c`
+- verified report payload digest: `fa77b905d541839f5220104b5b9f770016703ca1273310221423161de2568137`
+- report.json SHA-256: `3f01c8e58dfa5b007f8a4b348b94894231519e14a220d013e865afa0db520616`
+
+#### 24. `reserve_preserved` 41–50、係数 +10
+
+- 結果: 50勝4分46敗、得点率 52.0%、ペア単位95%区間 45.5%〜58.0%、失敗 0局。
+- 標準/XOT: 51.0% / 53.0%。候補黒/白: 58.0% / 46.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 424/500、合法手で非ゼロ 3074/3493。
+- manifest payload digest: `780a1a677aa54b5bd435080509cb855fb7bf2fb3da74ca2e91093bf10b643b31`
+- verified report payload digest: `17405d528bf9e062a105225daea49347e3031464a228b6873f279e32bf445a09`
+- report.json SHA-256: `44487bdafb787364231ee5ad49fa677b2f273d397d25c7a50a525c93304e93d5`
+
+#### 25. `xc_delayed_corner` 1–30、係数 +1
+
+- 結果: 49勝2分49敗、得点率 50.0%、ペア単位95%区間 50.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 50.0%。候補黒/白: 53.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 65/1300、合法手で非ゼロ 1654/11779。
+- manifest payload digest: `80289cf3c800c46c6417c8184f6d7235b6158e68a5cb9751d4a7534a0fbefa22`
+- verified report payload digest: `ff974d4772ce9fca9ebff6fd1ee7ecbd6f4559925843762401786849062644f8`
+- report.json SHA-256: `c1e69eafec80bd566f31df1cee5d5c2d2b67873a569306dbdd93bf5603f1a5f0`
+
+#### 26. `xc_delayed_corner` 1–30、係数 +5
+
+- 結果: 49勝2分49敗、得点率 50.0%、ペア単位95%区間 46.0%〜54.0%、失敗 0局。
+- 標準/XOT: 48.0% / 52.0%。候補黒/白: 55.0% / 45.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 59/1300、合法手で非ゼロ 1658/11754。
+- manifest payload digest: `b0dfb1f0211bfe0e983157336b1842cbc61aeb1eb56ea36617953440ac91025b`
+- verified report payload digest: `52095dba78a69ae4c79dd5a07166415174689965ea432671d3f8cde1be6be58e`
+- report.json SHA-256: `5d8ff5fb37164a148600565f3bc4ff5b75ee637a43bf49a30b7798aff2986812`
+
+#### 27. `xc_delayed_corner` 1–30、係数 +10
+
+- 結果: 50勝2分48敗、得点率 51.0%、ペア単位95%区間 47.0%〜55.0%、失敗 0局。
+- 標準/XOT: 52.0% / 50.0%。候補黒/白: 57.0% / 45.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 54/1300、合法手で非ゼロ 1660/11755。
+- manifest payload digest: `ddee4b009edacd65a074ac982c70722e1fb9f482e2135d3002bb27910226252e`
+- verified report payload digest: `a8bd9737e9adb753294d9df1ef1b9a2b8f6d5b9c4861f5018923794815510f4b`
+- report.json SHA-256: `c4bfe83e5ca87f1f3b51ff2b16101452ca78f4d8f8882b2a2c5b08ca4f29ac9c`
+
+#### 28. `wing` 16–50、係数 -10
+
+- 結果: 46勝2分52敗、得点率 47.0%、ペア単位95%区間 39.0%〜55.0%、失敗 0局。
+- 標準/XOT: 47.0% / 47.0%。候補黒/白: 55.0% / 39.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 705/1751、合法手で非ゼロ 705/1751。
+- manifest payload digest: `04ee02b101b7a97da9e01e616162efd14be3a84357a980fb08a1b75eb2c2fe12`
+- verified report payload digest: `23acc38a319482740811f452234d67905b773f9a688d1bf3190c7e1a6069b056`
+- report.json SHA-256: `1c3c9037a5131f76453e8c03e7a4f719d309d3b91b3b2366c2e69fc01c0aebaa`
+
+#### 29. `wing` 16–50、係数 -5
+
+- 結果: 49勝2分49敗、得点率 50.0%、ペア単位95%区間 42.5%〜57.0%、失敗 0局。
+- 標準/XOT: 59.0% / 41.0%。候補黒/白: 51.0% / 49.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 744/1753、合法手で非ゼロ 744/1753。
+- manifest payload digest: `1488a5e3ddfeae763d0ba3515e68c6798656addf3a0830aaf4d8962f1f5ffa8d`
+- verified report payload digest: `554ddc80e6aa20042d861ea90d940b8cf6dd5c0e840a7c7d5da91365a5a4fee5`
+- report.json SHA-256: `2660ae729538b87cda0471014f673db30c9b535c8332fc1df9ddf93732fb8246`
+
+#### 30. `wing` 16–50、係数 -1
+
+- 結果: 48勝2分50敗、得点率 49.0%、ペア単位95%区間 45.0%〜53.0%、失敗 0局。
+- 標準/XOT: 48.0% / 50.0%。候補黒/白: 51.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 710/1750、合法手で非ゼロ 710/1750。
+- manifest payload digest: `33cbb98b586a0fd17a22b092f3496b61af44db4569a1c1647b1a71f748823d7a`
+- verified report payload digest: `7d7ff32ee0eb8a649d5dbac93eeec73d45ca099e6656719dfe53d715a62d922a`
+- report.json SHA-256: `354c5773ff4b00e364ed35c816894141300671fe9bdb95ff5497af1544bc9862`
+
+#### 31. `wing` 16–50、係数 +1
+
+- 結果: 47勝2分51敗、得点率 48.0%、ペア単位95%区間 45.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 46.0%。候補黒/白: 49.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 696/1748、合法手で非ゼロ 696/1748。
+- manifest payload digest: `4dbb410cd2a157dd5d33448ceffd8974176024822f26e5581453eda8fea45e84`
+- verified report payload digest: `1192e874b99df8e1b308b782e46518ad8223f895c6ed39f53da15ae970205603`
+- report.json SHA-256: `2948f33dd9d8ce1f5e807baf362e96ec706f1882c3a07aa12017df188e8c3c09`
+
+#### 32. `wing` 16–50、係数 +5
+
+- 結果: 51勝0分49敗、得点率 51.0%、ペア単位95%区間 44.0%〜58.0%、失敗 0局。
+- 標準/XOT: 54.0% / 48.0%。候補黒/白: 56.0% / 46.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 694/1747、合法手で非ゼロ 694/1747。
+- manifest payload digest: `de5ced91b1c1e95e0a98d1a4df6a9924971f3a489377e8de9388d6778a8d32a5`
+- verified report payload digest: `5dd88ae19f31349589e32aa8e29e78564db6239757ad5d5513465b60a29ba70d`
+- report.json SHA-256: `85a9be2aaec77c948d8e3295f2e5ae23acd51ab5e2260a289787ff4dc71c5820`
+
+#### 33. `wing` 16–50、係数 +10
+
+- 結果: 49勝1分50敗、得点率 49.5%、ペア単位95%区間 42.5%〜56.5%、失敗 0局。
+- 標準/XOT: 53.0% / 46.0%。候補黒/白: 55.0% / 44.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 704/1747、合法手で非ゼロ 704/1747。
+- manifest payload digest: `89ead27796c9514520de839b400892feb697846753562a84cf1802c48826b646`
+- verified report payload digest: `4a7b817bd485fbc4ac06f3d77e063d70a9c9f551aa0768c432ca7b5835bda6ba`
+- report.json SHA-256: `4189b7d6acfac57d31268a9d04a5c21ebe75c0ba35fa6cbd94224b014c7d3fec`
+
+#### 34. `mountain` 16–50、係数 -10
+
+- 結果: 46勝1分53敗、得点率 46.5%、ペア単位95%区間 41.0%〜51.5%、失敗 0局。
+- 標準/XOT: 45.0% / 48.0%。候補黒/白: 54.0% / 39.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 388/1748、合法手で非ゼロ 388/1748。
+- manifest payload digest: `85bf45544546fbe3ce381e7b50d43289d51f5b1e91d58f2d3faaef254d0360ec`
+- verified report payload digest: `d689ac76a924b14c0a52bff7a7115beb2be6430066a9860ef676ad151f7eebfe`
+- report.json SHA-256: `f1b2a93bb2c0586e7e299d79b216a9ec476110ee4e69e2a67d8516bdc7d1e863`
+
+#### 35. `mountain` 16–50、係数 -5
+
+- 結果: 49勝0分51敗、得点率 49.0%、ペア単位95%区間 45.0%〜53.0%、失敗 0局。
+- 標準/XOT: 48.0% / 50.0%。候補黒/白: 56.0% / 42.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 387/1749、合法手で非ゼロ 387/1749。
+- manifest payload digest: `f04e6d6bd0f76f195871c2481394ef3d1364663f54d698d3f2aefb0274658d1d`
+- verified report payload digest: `cb7c72e7e1970afa48c843e2c9c517fde96059416c2ab48aa83120cf9a09f0ae`
+- report.json SHA-256: `6bab8475ee151eb072ee4838191f5212a0c9da04695afcdb4a188b9293b41c3e`
+
+#### 36. `mountain` 16–50、係数 -1
+
+- 結果: 49勝2分49敗、得点率 50.0%、ペア単位95%区間 50.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 50.0%。候補黒/白: 53.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 396/1750、合法手で非ゼロ 396/1750。
+- manifest payload digest: `d7053283d83c0c968e65bcaf159fc1f3785af2d84deef578779aaaa4a0ed53a0`
+- verified report payload digest: `cc86872fdbde249cda999490939f1b293e4055f4cf748d15ca16e6dd53fec8ea`
+- report.json SHA-256: `fb638be5ba582f969cb3dd1ae037faecc6f7f46ea2d20b8c54b4f2d91d6fc11b`
+
+#### 37. `mountain` 16–50、係数 +1
+
+- 結果: 50勝2分48敗、得点率 51.0%、ペア単位95%区間 50.0%〜53.0%、失敗 0局。
+- 標準/XOT: 50.0% / 52.0%。候補黒/白: 55.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 390/1750、合法手で非ゼロ 390/1750。
+- manifest payload digest: `7d2801716f60cf808905552387f90b7bb0d10b77621dfe20f27d54fbe3701eed`
+- verified report payload digest: `91df822bf59804d6fd705bef8834ebc7cd979e60ce24afe961dff2f93f66be51`
+- report.json SHA-256: `2ac059b193a29435053eed1d9efb483034adef311ccc3ca97785aef4a9f3e5ca`
+
+#### 38. `mountain` 16–50、係数 +5
+
+- 結果: 51勝2分47敗、得点率 52.0%、ペア単位95%区間 47.0%〜57.0%、失敗 0局。
+- 標準/XOT: 50.0% / 54.0%。候補黒/白: 63.0% / 41.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 400/1750、合法手で非ゼロ 400/1750。
+- manifest payload digest: `8af3cdd47e75b6312fc94ad3539c5f10e86296facd9adfea31d3f0474cd6b323`
+- verified report payload digest: `af80a2e8ac7649548142899a29de1398f9d62410ac02630287362fbf95a04e45`
+- report.json SHA-256: `86ab1c5ed7b4ac63d51fe2bddcb386e5aa7640212713d9bf86e7c4cfb54b0196`
+
+#### 39. `mountain` 16–50、係数 +10
+
+- 結果: 51勝2分47敗、得点率 52.0%、ペア単位95%区間 45.0%〜59.0%、失敗 0局。
+- 標準/XOT: 56.0% / 48.0%。候補黒/白: 61.0% / 43.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 431/1750、合法手で非ゼロ 431/1750。
+- manifest payload digest: `44159694a073520aaef0b87f6c896c89c3050bdcf9d77c1c39dc2f5ae7a41389`
+- verified report payload digest: `d30679d1a115a2f21a4b20eca3f80c72de642018e60d7d25a214df8aad396e6d`
+- report.json SHA-256: `f8f8e0d55b0c305b545f07be229db394d2837790f6db308125d3e833acc09acc`
+
+#### 40. `block` 16–50、係数 -10
+
+- 結果: 51勝3分46敗、得点率 52.5%、ペア単位95%区間 46.0%〜59.5%、失敗 0局。
+- 標準/XOT: 61.0% / 44.0%。候補黒/白: 59.0% / 46.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 298/1751、合法手で非ゼロ 298/1751。
+- manifest payload digest: `b6cd7eb60a7c644e09ba767278b45d5037d7cd0c602da3ec6c75270be44895ee`
+- verified report payload digest: `4b43e80ce7f44b76539996fab68eb19de25bb8fbfb04bb01c8db407311ce35f4`
+- report.json SHA-256: `daaaf1a52a122f09208c01cb2ed1fe17a2018460bd029848183db105232d1380`
+
+#### 41. `block` 16–50、係数 -5
+
+- 結果: 50勝1分49敗、得点率 50.5%、ペア単位95%区間 43.5%〜57.5%、失敗 0局。
+- 標準/XOT: 54.0% / 47.0%。候補黒/白: 59.0% / 42.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 304/1749、合法手で非ゼロ 304/1749。
+- manifest payload digest: `2e54fbcda88da337391eabd5621587033e4fa87a68357c217e9a83581ffb55ff`
+- verified report payload digest: `a24ac8fda967829850b53086b52e72c282839e5c1a63a08fa271cf7244816310`
+- report.json SHA-256: `3f649955f19d8836ff1ffda1f66a84e1891c4115ff2d8daf8a8afce746bf2bdb`
+
+#### 42. `block` 16–50、係数 -1
+
+- 結果: 51勝2分47敗、得点率 52.0%、ペア単位95%区間 50.0%〜55.0%、失敗 0局。
+- 標準/XOT: 54.0% / 50.0%。候補黒/白: 53.0% / 51.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 278/1750、合法手で非ゼロ 278/1750。
+- manifest payload digest: `e75a892a9ed0220f615916071794b06441dcbb061ed9427aa3409f4496e8aae8`
+- verified report payload digest: `040799c1ab5b8ef5705466c0cb39ab5bf7779f12e961001cb4a5d66ce536b9b7`
+- report.json SHA-256: `7da3561300177fe9040d0ff0ca61a93f198b8e707383c11757e21a5007ffcf27`
+
+#### 43. `block` 16–50、係数 +1
+
+- 結果: 47勝2分51敗、得点率 48.0%、ペア単位95%区間 45.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 46.0%。候補黒/白: 51.0% / 45.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 286/1749、合法手で非ゼロ 286/1749。
+- manifest payload digest: `0679a109798cc9c7a2aa597dcfa28338c69a56755b0a6146ba1524cb099b2392`
+- verified report payload digest: `89ba3e188297739df5b66f85e88a8b687c66e27a8a73916000faed1733b50250`
+- report.json SHA-256: `a302750d3f831d2927b6df8bda0611e22185c485bc4834341b533c37787daee6`
+
+#### 44. `block` 16–50、係数 +5
+
+- 結果: 43勝2分55敗、得点率 44.0%、ペア単位95%区間 38.0%〜50.0%、失敗 0局。
+- 標準/XOT: 48.0% / 40.0%。候補黒/白: 47.0% / 41.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 282/1749、合法手で非ゼロ 282/1749。
+- manifest payload digest: `0c6c9d3c13b98606b8949da4c9a6405cb28a3a2bd214d16cd64f608bf46903eb`
+- verified report payload digest: `e92c93911bb974b7612add83b5ab04d9360aa5e309b8782825578f7336eb0e42`
+- report.json SHA-256: `1c4465169fc0c1e2a615e21c0dc8791d0020aa9cfc0bdd1cf311b9cef5b1d11f`
+
+#### 45. `block` 16–50、係数 +10
+
+- 結果: 45勝4分51敗、得点率 47.0%、ペア単位95%区間 41.0%〜53.5%、失敗 0局。
+- 標準/XOT: 46.0% / 48.0%。候補黒/白: 46.0% / 48.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 266/1751、合法手で非ゼロ 266/1751。
+- manifest payload digest: `0e68a43834d6ae85d61abd824a7b1296cc31578ae53e6a135d53835a7df28654`
+- verified report payload digest: `2f513ead75d7f937bff78527c308bcf587d3b13d2a63b4e83d1948855c53b194`
+- report.json SHA-256: `70f065b9835c364c7586448d9d711b16412ba4325912b27a7869d15fa7a7e652`
+
+#### 46. `bomb` 16–50、係数 -10
+
+- 結果: 50勝2分48敗、得点率 51.0%、ペア単位95%区間 50.0%〜53.0%、失敗 0局。
+- 標準/XOT: 50.0% / 52.0%。候補黒/白: 55.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 3/1750、合法手で非ゼロ 3/1750。
+- manifest payload digest: `8091c1cd91bb5089af849d07646d5c59680ba23a69211e3fb98edab6acae9ef9`
+- verified report payload digest: `46d62f4507ae30624ae49fff6d2182c2d0451d4e9b420755b542d7c913d6abbe`
+- report.json SHA-256: `e17b851536af8dae0ae11ab98db8471feca0b9f067c77d5a5e11d87af82143f2`
+
+#### 47. `bomb` 16–50、係数 -5
+
+- 結果: 49勝2分49敗、得点率 50.0%、ペア単位95%区間 50.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 50.0%。候補黒/白: 53.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 0/1750、合法手で非ゼロ 0/1750。
+- manifest payload digest: `72ce2edac562fb8623bb370de735efdcfa9017147ec22de466c6176fcf96da80`
+- verified report payload digest: `a184304fda5045d5fa254cbc03343d3e541471219924c996efc11ce39bda86ad`
+- report.json SHA-256: `1406632c15b7572465d04a3fabca113e3adb89f02cc52f7844d85b6744d405e0`
+
+#### 48. `bomb` 16–50、係数 -1
+
+- 結果: 49勝2分49敗、得点率 50.0%、ペア単位95%区間 50.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 50.0%。候補黒/白: 53.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 0/1750、合法手で非ゼロ 0/1750。
+- manifest payload digest: `07c03e3c5dac7114671b93b2855d700e5b280649ea729e71850b08bd2604c524`
+- verified report payload digest: `43091bd021ba34403deb039a0bf390283cfa42fa82a7d078f0aa1f064e321649`
+- report.json SHA-256: `ae7f89a8155349b8be05b69ead0eaca538ed7cf1395e4a7e923881f0a1ed3460`
+
+#### 49. `bomb` 16–50、係数 +1
+
+- 結果: 49勝2分49敗、得点率 50.0%、ペア単位95%区間 50.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 50.0%。候補黒/白: 53.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 0/1750、合法手で非ゼロ 0/1750。
+- manifest payload digest: `f5e15fca951f66f28b6e7179c2ef5d60c663107253a662c3c3e084685554a617`
+- verified report payload digest: `30e3dd309f12615719618120e567134dd4aa6021cc6038a3490407441007565d`
+- report.json SHA-256: `ff072583dcfd0b74a2d2d4ddb385e74ccdd2b11eaa7db5aba4c32ebacf2c8f58`
+
+#### 50. `bomb` 16–50、係数 +5
+
+- 結果: 48勝2分50敗、得点率 49.0%、ペア単位95%区間 47.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 48.0%。候補黒/白: 51.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 0/1750、合法手で非ゼロ 0/1750。
+- manifest payload digest: `ecff0ca49e3ed3b71b4850d63f7c90b1badc33d1b1077dab96971411f19fbeb0`
+- verified report payload digest: `2332705b6628fe16202534bae3d07b9a44066944c0f258565b30ed18a084871e`
+- report.json SHA-256: `b7df914931ca97677b59ac4a641835af0915a31415d0a4f66e9d78012678f9c4`
+
+#### 51. `bomb` 16–50、係数 +10
+
+- 結果: 48勝2分50敗、得点率 49.0%、ペア単位95%区間 47.0%〜50.0%、失敗 0局。
+- 標準/XOT: 50.0% / 48.0%。候補黒/白: 51.0% / 47.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 0/1750、合法手で非ゼロ 0/1750。
+- manifest payload digest: `c017909c1545fa82b519db4efa6e4c2e504f8f05cfed86227a320f331ed4cdbc`
+- verified report payload digest: `98ee2a384bb9d145c369b77ac5be352cf0aac36c32c94a29866b0408c9da20ae`
+- report.json SHA-256: `49a5bb11b41839e69fc53311c921aa3a278b858eaf7a9d01655d26d5e6333ea2`
