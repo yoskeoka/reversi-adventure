@@ -405,6 +405,8 @@ def parser() -> argparse.ArgumentParser:
     for action in ("prepare", "run", "verify", "extend", "judge"):
         sub.add_parser(action).add_argument("--output", type=Path, required=True)
     plan, play = sub.choices["prepare"], sub.choices["run"]
+    plan.add_argument("--start-profile", type=Path)
+    plan.add_argument("--constraints", type=Path)
     plan.add_argument("--cli", type=Path, required=True)
     plan.add_argument("--cli-source-commit", help="optional operator claim of the CLI build commit")
     plan.add_argument("--oracle-runtime-receipt", type=Path, required=True)
@@ -422,7 +424,10 @@ def main() -> int:
     args = parser().parse_args()
     try:
         if args.action == "prepare":
+            require((args.start_profile is None) == (args.constraints is None),
+                    "--start-profile and --constraints must be supplied together")
             if args.preset in EXPECTED_GAMES:
+                require(args.constraints is None, "constraints require a v2 preset")
                 require(args.target_generation is None, "--target-generation requires a v2 preset")
                 result = prepare(args)
             else:

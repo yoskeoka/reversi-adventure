@@ -55,6 +55,200 @@ cat "$tuning_dir/trial.moves.tsv"
 `*.moves.tsv` に選択手、`*.features.tsv` に特徴の値・係数・寄与と探索深さ・ノード数を保存する。
 試行の結果は固定局面での診断に使う。対局による自動調整には v2 の操作を使う。
 
+## 段階的な試行
+
+仮説と対象着手を決め、同じ基準に対して1特徴ずつ比較する。まず調整用の棋譜で特徴の値と
+探索スコアを観測する。開放度の初回試行では、標準初期盤と GA 調整用 XOT 先頭8件から
+基準の最善手を15着手目までたどった71局面を使った。最善手と、開放度の値が異なる手のうち
+探索値が最大の手との差が得られた70局面で、開放度の差の絶対値の中央値は2だった。
+中央値の候補手寄与差を基準の合法手数1手分の10点に合わせて、係数を `+5` とした。
+既存の `openness` は負の値を返すため、正の係数は返石がより多くの空きに接する着手を減点する。
+変更は区間1〜3（着手1〜15）の開放度だけ。標準と XOT の両方に深さ4、完全読み12空き、
+各手100万ノード、同じ抽選方式を使う。
+
+リポジトリルートから実行し、実行結果と設定を保持する。ここでは初回の係数で候補を作る。
+
+```bash
+export trial_dir="$(mktemp -d)"
+trial_tool=tools/reversi-ai-benchmark/strategic_trial.py
+ga_tool=tools/reversi-ai-benchmark/strategic_ga.py
+cargo build --release -p reversi-ai --bin reversi-ai-cli
+python3 - "$trial_dir" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+profile = json.loads(Path("models/strategic/baseline-v2.json").read_bytes())
+for row in profile["rows"][:3]:
+    row["openness"] = 5
+(out / "opening-openness.json").write_text(json.dumps(profile, indent=2) + "\n")
+PYTHON
+python3 "$trial_tool" prepare --output "$trial_dir/card" \
+  --cli target/release/reversi-ai-cli --cli-source-commit "$(git rev-parse HEAD)" \
+  --candidate "$trial_dir/opening-openness.json" --root-start 1 --root-end 15 \
+  --hypothesis '序盤の返石の開放度を抑えると成績が上がる'
+python3 "$trial_tool" run --output "$trial_dir/card" --max-games 60
+python3 "$trial_tool" run --output "$trial_dir/card"
+python3 "$trial_tool" verify --output "$trial_dir/card" > "$trial_dir/card-verified.json"
+jq '{stage, statistics, representative_roots, failures}' "$trial_dir/card-verified.json"
+```
+
+調整用の局面で比較を重ねる場合は同じ開始ブロックを使い、別の局面で確認するときは
+`prepare --block confirmation` を指定する。どちらも選定シード6900の既存 GA 独立判定
+512局面を予約した後の続きから25局面ずつ取る。実測した係数の決定根拠がある場合は
+`--coefficient-evidence PATH` でファイルの SHA-256 も凍結する。報告では方式ごとの対象着手数、
+勝分敗、ペア単位の区間、着手が変わった局面と反例を確認する。標準は同じ初期盤への依存を考慮する。
+
+### 初回100局の結果
+
+60局で停止し、保存済み棋譜を書き換えずに残り40局を再開した。100局のオフライン照合に
+合格し、対局失敗は0件だった。得点は勝1・分0.5・敗0。区間は先後を組にした再標本化。
+
+| 条件 | 勝・分・敗 | 得点率 | 95%区間 |
+| --- | ---: | ---: | ---: |
+| 合計 | 47・3・50 | 48.5% | 40.0〜57.5% |
+| 標準初期盤 | 22・1・27 | 45.0% | 34.0〜55.0% |
+| XOT | 25・2・23 | 52.0% | 38.0〜66.0% |
+| 候補が黒 | 26・2・22 | 54.0% | 41.0〜67.0% |
+| 候補が白 | 21・1・28 | 43.0% | 30.0〜56.0% |
+
+候補の対象着手は標準375手、XOT 175手。開放度が非ゼロだった選択手はそれぞれ363手と150手。
+標準の最初のペアでは5手目の同一局面で、基準の `f3`（開放度の値 −4）から候補の
+`c3`（−1、寄与 −5）に変わった。初期盤の全4手は開放度が同じ −4 で、同じシードの
+着手 `d3` が維持された。5手目を単独解析しても `f3` → `c3` の変化が再現され、
+深さ4、両者1,045ノードだった。根は区間1で、葉の評価は区間2に入る。探索ノードは候補6,987,553、基準6,962,152、1手の最大は135,854。
+深さ4の局面に加え、12空き以下を完全読みした。
+
+マニフェストのダイジェストは
+`e11795b3cf039de6dfd8a0b64ae303f1bb9fdd825095a92343cb661a2f3b5ced`、
+報告は `d2021d98abe899e409d4f68efc4e96611f1a67aeabaa939e181940c38f5459c3`。
+マニフェストで凍結した実装ソースのコピーも実行成果物と一緒に保存した。
+
+改善は確認できなかった。次に開放度を調べるなら、差が出た局面が属する区間だけを動かして
+確認用ブロックで比較する案がある。別の特徴へ進むなら `frontier` を単独で試し、開放度と
+フロンティアの評価順が割れる局面を対照にする。次の仮説と適用区間は結果を見て決める。
+
+### 序盤の打ち継ぎと局面の参照
+
+打ち継ぎでは、通常カードと同じ序盤を15着手目まで使い、両席を同じ Egaroucid level 12 に替える。
+`ga_receipt` に検証済みの Egaroucid 7.8.1 の `runtime.json` の絶対パスを設定する。
+初回は標準・XOT の各5ペアを使い、ペアを増やす場合は別の出力先で `--pairs-per-opening` に
+最大25を指定する。打ち継ぎによる得点率・石差の変化には、継続エンジンと盤面の相性も含まれる。
+
+```bash
+python3 "$trial_tool" oracle-prepare --trial "$trial_dir/card" --output "$trial_dir/oracle" \
+  --oracle-receipt "$ga_receipt" --switch-placement 15 --pairs-per-opening 5
+python3 "$trial_tool" oracle-run --output "$trial_dir/oracle" --max-games 2
+python3 "$trial_tool" oracle-run --output "$trial_dir/oracle"
+python3 "$trial_tool" oracle-verify --output "$trial_dir/oracle" | \
+  jq '{saved_games, paired_differences, representative_reversals}'
+```
+
+完全読みの参照は、まず13空きで全合法手を解けるノード数を確認する。
+`--max-empty` は21まで広げられる。打ち切りは空き数別に保存し、全合法手を読めた盤面だけ
+診断で採点する。開放度の成立例と反例は手筋フィクスチャでも比較できる。
+
+```bash
+python3 "$trial_tool" prepare-reference --card "$trial_dir/card" --output "$trial_dir/exact" \
+  --kind exact --nodes 1000000 --watchdog-seconds 30 --max-empty 13 --positions-per-empty 2
+python3 "$trial_tool" run-reference --output "$trial_dir/exact" --max-positions 1
+python3 "$trial_tool" run-reference --output "$trial_dir/exact"
+python3 "$trial_tool" verify-reference --output "$trial_dir/exact"
+python3 "$trial_tool" diagnose --card "$trial_dir/card" --reference "$trial_dir/exact" \
+  --output "$trial_dir/exact-diagnosis"
+python3 "$trial_tool" diagnose --card "$trial_dir/card" --fixture example m \
+  --fixture control initial-potential --output "$trial_dir/opening-diagnosis"
+python3 "$trial_tool" verify-diagnosis --output "$trial_dir/exact-diagnosis"
+python3 "$trial_tool" verify-diagnosis --output "$trial_dir/opening-diagnosis"
+```
+
+初回のOracle打ち継ぎは標準・XOT各5ペア、計20局で完了した。15着手後に同じ棋譜から
+Egaroucid level 12へ切り替え、完了した全棋譜をオフライン検証した。通常Strategic継続は
+12勝1分7敗（62.5%）、Oracle継続は13勝3分4敗（72.5%）。同一ペアの得点率差はOracle側
++10ポイント（95%区間 −7.5〜+27.5ポイント）、平均石差はStrategic +4.3、Oracle +3.1で、
+差 −1.2石（95%区間 −8.2〜+7.7）。標準5ペアの差はOracle側+10ポイント
+（0〜+30）、XOT 5ペアは+10ポイント（−20〜+35）。いずれも小標本の観測で、序盤候補の
+強さを示す独立判定ではない。両方式の棋譜で3局の勝敗が逆転した。代表例のXOT局では
+45空きの最初の分岐で白のStrategicがb4、Oracleがd3を選び、最終石差はそれぞれ−26、+4。
+全20局が完了し、対象外・失敗・片側のみのペアは0件、13回の強制パスを含む。Oracleの
+応答時間合計は340.506秒（実行呼び出し間の経過時間は913秒）。
+
+Oracle打ち継ぎのマニフェストpayload digestは
+`63cdd441a99bb2a8f051f242cefe030086f195c7ccb8eba84cbead6a62308a4e`、レポートdigestは
+`57b91dc3e560e3c53af441c27cc96da8e82792726ad2e959e18ca9ccd8da1897`。代表反転棋譜では
+15着手後45空きの局面から分岐し、後半の最大共通着手位置での石差差分は36石だった。
+
+初回試行の棋譜から13空きの2局面を選び、1局面で停止してから再開し、100万ノード以内に
+双方の全合法手を完全読みした。基準と候補は両局面で同点最善に一致し、最善との差と
+勝ち手の見落としはいずれも0。標準ペア0の黒を候補にした元棋譜では白番で、`b2`・`b7`・
+`g8` が −50 で並び、両プロファイルは `b7` を選んだ。`b2` 着手後の12空きを独立の
+Python 探索でも照合した。終局の55黒・7白・2空きを `winner-empty-v1` で採点し、
+白視点 −50 と一致した。参照報告は
+`d29fc71fdb5ac8a9c9f8a3502011d944d4fc3e125604b4db427b2e1a30f8a33b`、
+局面診断は `1aaea25b96817e98cee3310c1cc9a12d728e2c4628d1f97c3e8431d8966dfddb`。
+
+序中盤の Oracle 推定が必要なら、通常棋譜から異なる盤面を12〜24件選ぶ。
+選定ファイルは `game`（カード上の対局 ID）、`empties`（着手直前の空き数）、
+`case`（`example`、`counterexample` または `control`）、`reason` のオブジェクト配列。
+`prepare-reference --kind oracle --positions PATH --oracle-runtime-receipt "$ga_receipt"`
+に `--oracle-depth` と `--watchdog-seconds` を指定する。別の深さで順位の安定性も見るなら
+`--oracle-check-depth` を追加する。参照を解いた後は、完全読みと同じ `diagnose` の
+入口で、各手の推定順位、最善に近い手、欠測を確認する。
+
+### 制約付き v2 GA の小規模試験
+
+結果から動かすセルを決める。次の制約は、開放度だけを `+5` の近くで動かす経路の試験用。
+報告のパスは制約ファイル基準の相対パスまたは絶対パスを使う。その他のセルは開始プロファイルの
+値を維持する。無効化したいセルは、開始プロファイルで0にして制約のセル一覧から外す。
+
+```bash
+cat > "$trial_dir/constraints.json" <<'JSON'
+{
+  "cells": [
+    {"feature": "openness", "phase": 1, "min": 2, "max": 8},
+    {"feature": "openness", "phase": 2, "min": 2, "max": 8},
+    {"feature": "openness", "phase": 3, "min": 2, "max": 8}
+  ],
+  "trial_reports": ["card/report.json"]
+}
+JSON
+python3 "$ga_tool" prepare --preset smoke-v2 --output "$trial_dir/constrained-ga" \
+  --cli target/release/reversi-ai-cli --cli-source-commit "$(git rev-parse HEAD)" \
+  --oracle-runtime-receipt "$ga_receipt" --start-profile "$trial_dir/opening-openness.json" \
+  --constraints "$trial_dir/constraints.json"
+python3 "$ga_tool" run --output "$trial_dir/constrained-ga" --max-games 1
+python3 "$ga_tool" run --output "$trial_dir/constrained-ga"
+python3 "$ga_tool" verify --output "$trial_dir/constrained-ga"
+```
+
+実機試験では1局で停止して再開し、候補総当たり48局、世代比較4局、足切り4局を
+オフラインで照合した。8個体分の保存プロファイルはすべて範囲内で、他のセルは開始値と一致。
+第2世代の首位は第1世代首位に0勝1分3敗、現行 Strategic に1勝0分3敗で独立判定の候補なし。
+マニフェストは `18c1175b4ec01da6017c5e57e5aa9d8701dfac783776e6935ea167f97b324f10`、
+第2世代の節目の報告は `f080e15291043bd5c7f12df4229dec672083e69767bf84c4338cdaa227d58af7`。
+
+### 既存 v2 成果物の照合
+
+凍結済みランの `manifest.json` にある `producer.commit` を既存ランとは別の
+チェックアウトに復元する。記録した入力パスと SHA-256 を維持し、作成時の CLI を使う。
+CLI の再ビルドで元のバイナリとダイジェストが変わった場合は、記録した実行ファイルを復元する。
+
+```bash
+commit=$(jq -er '.producer.commit' "$ga_out/manifest.json")
+checkout=$(mktemp -d)
+git worktree add --detach "$checkout" "$commit"
+python3 "$checkout/tools/reversi-ai-benchmark/strategic_ga.py" verify --output "$ga_out"
+```
+
+再開などが必要な場合も同じチェックアウトから `run`、`extend`、`judge` を呼ぶ。
+実行ソースのファイル SHA-256 も固定する。作成時に未コミットのソースを使ったランでは、
+コミットに加えて一致するソースの保存コピーが必要になる。
+
+旧本測定の固定フィクスチャでは、`d7349442a689707fb7206ead178cb36f0a65ef12` の
+チェックアウトに復元し、元のマニフェスト、初代のプロファイルと保存済み先頭1局を照合した。
+完了1局、目標10世代、予定6,912局の途中状態として検証に合格した。
+
 ## v2 の本測定
 
 リポジトリルートで実行する。Egaroucid 7.8.1 の検証済み receipt の絶対パスを

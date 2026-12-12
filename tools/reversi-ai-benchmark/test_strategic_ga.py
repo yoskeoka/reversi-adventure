@@ -4,6 +4,7 @@ from argparse import Namespace
 from contextlib import ExitStack, redirect_stderr
 from functools import lru_cache
 import io
+import json
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
@@ -292,11 +293,11 @@ class StrategicGAV2LifecycleTests(unittest.TestCase):
         stack.enter_context(patch.object(v2.report, "replay_game", new=replay))
         return stack
 
-    def prepare(self, name, target_generation=None):
+    def prepare(self, name, target_generation=None, **inputs):
         output = self.root / name
         v2.prepare(Namespace(output=output, cli=self.cli, cli_source_commit=None,
                              oracle_runtime_receipt=self.receipt, preset="smoke-v2",
-                             target_generation=target_generation))
+                             target_generation=target_generation, **inputs))
         return output
 
     @staticmethod
@@ -338,6 +339,40 @@ class StrategicGAV2LifecycleTests(unittest.TestCase):
         self.cli.write_text("changed")
         with self.assertRaisesRegex(BENCHMARK_ERROR, "cli input changed"):
             v2.process(output, "run")
+
+    def test_constrained_run_freezes_start_ranges_and_report_through_extension(self):
+        start = self.root / "start.json"
+        original = json.loads(v2.model.BASELINE.read_bytes())
+        original["rows"][0]["openness"] = 5
+        start.write_text(json.dumps(original))
+        report_path = self.root / "trial-report.json"
+        report_path.write_text("{}")
+        constraints = self.root / "constraints.json"
+        cells = [{"phase": 1, "feature": "openness", "min": 1, "max": 9}]
+        constraints.write_text(json.dumps({"cells": cells, "trial_reports": [report_path.name]}))
+
+        output = self.prepare("constrained", start_profile=start, constraints=constraints)
+        manifest = self.read(output / "manifest.json")
+        identity = manifest["inputs"]["constraints"]
+        self.assertEqual(identity["cells"], cells)
+        self.assertEqual(identity["trial_reports"], [league.file_identity(report_path)])
+        self.assertEqual(manifest["inputs"]["baseline"]["normalized"], original)
+        self.assertEqual(manifest["openings"], v2.model.select_openings(league.XOT, manifest["settings"]))
+
+        with self.short_games():
+            self.assertEqual(v2.process(output, "run", max_games=1)["done"], 1)
+            self.assertEqual(self.run_until_target(output)["done"], 56)
+            v2.process(output, "extend", target_generation=3)
+            self.run_until_target(output)
+            self.assertEqual(v2.process(output)["targets"], [2, 3])
+        for path in (output / "profiles").glob("*.json"):
+            profile = self.read(path)
+            self.assertIn(profile["rows"][0]["openness"], range(1, 10))
+            profile["rows"][0]["openness"] = 5
+            self.assertEqual(profile, original)
+        report_path.write_text('{"changed":true}')
+        with self.assertRaisesRegex(BENCHMARK_ERROR, "referenced trial reports changed"):
+            v2.process(output)
 
     def test_target_five_completes_and_extension_crosses_midpoint_once(self):
         self.addCleanup(self.short_games().close)

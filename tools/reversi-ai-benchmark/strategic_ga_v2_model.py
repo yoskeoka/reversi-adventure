@@ -61,6 +61,25 @@ def profile_value(value: dict) -> dict:
     return {"version": 2, "rows": [ordered[phase] for phase in range(1, 13)]}
 
 
+def constraint_limits(cells: list, baseline: dict) -> dict:
+    league.require(isinstance(cells, list) and cells, "constraints require at least one cell")
+    limits = {}
+    for cell in cells:
+        league.require(isinstance(cell, dict) and set(cell) == {"phase", "feature", "min", "max"},
+                       "invalid constraint cell fields")
+        phase = league.training.require_int(cell["phase"], "constraint phase", 1, 12)
+        name = cell["feature"]
+        league.require(name in FEATURES, f"unknown constraint feature: {name}")
+        low = league.training.require_int(cell["min"], "constraint min", -10_000, 10_000)
+        high = league.training.require_int(cell["max"], "constraint max", low + 1, 10_000)
+        key = phase, name
+        league.require(key not in limits, f"duplicate constraint cell: {phase}/{name}")
+        league.require(low <= baseline["rows"][phase - 1][name] <= high,
+                       f"start value outside constraint: {phase}/{name}")
+        limits[key] = (low, high)
+    return {cell: limits[cell] for cell in CELLS if cell in limits}
+
+
 def select_openings(path: Path, settings: dict) -> dict:
     tuning = settings["tuning_openings"]
     comparison_end = tuning + settings["comparison_openings"]
@@ -103,16 +122,17 @@ def _hash_int(key: str) -> int:
     return int.from_bytes(hashlib.sha256(key.encode("ascii")).digest(), "big")
 
 
-def _mutate(rows: list[dict], rng: Random) -> list[dict]:
-    remaining = list(CELLS)
+def _mutate(rows: list[dict], rng: Random, limits: dict | None) -> list[dict]:
+    remaining = list(CELLS if limits is None else limits)
     changes = []
-    for _ in range(24):
+    for _ in range(min(24, len(remaining))):
         phase, name = remaining.pop(_draw(rng, len(remaining)))
         width = MUTATION_WIDTHS[name]
         draw = _draw(rng, 2 * width)
         delta = draw - width if draw < width else draw - width + 1
         before = rows[phase - 1][name]
-        after = max(-10_000, min(10_000, before + delta))
+        low, high = (-10_000, 10_000) if limits is None else limits[phase, name]
+        after = max(low, min(high, before + delta))
         rows[phase - 1][name] = after
         changes.append({"phase": phase, "feature": name, "before": before, "after": after,
                         "delta": delta})
@@ -120,7 +140,7 @@ def _mutate(rows: list[dict], rng: Random) -> list[dict]:
 
 
 def generation_population(baseline: dict, settings: dict, seed: int, generation: int,
-                          previous: dict | None = None) -> dict:
+                          previous: dict | None = None, limits: dict | None = None) -> dict:
     """Generate a generation from its own RNG and the immediately preceding ranking."""
     league.require(generation >= 1 and (generation == 1) == (previous is None),
                    "v2 GA generation requires its preceding ranking")
@@ -149,9 +169,11 @@ def generation_population(baseline: dict, settings: dict, seed: int, generation:
                 parents = [previous["ranking"][_draw(rng, settings["parent_pool"])] for _ in range(2)]
                 choices = zip(*(parent_profiles[parent] for parent in parents), strict=True)
                 rows = [{"phase": left["phase"],
-                         **{name: (left, right)[_draw(rng, 2)][name] for name in FEATURES}}
+                         **{name: (left, right)[_draw(rng, 2)][name]
+                            if limits is None or (left["phase"], name) in limits else left[name]
+                            for name in FEATURES}}
                         for left, right in choices]
-            mutations = _mutate(rows, rng)
+            mutations = _mutate(rows, rng, limits)
             item = _individual(slot, {"version": 2, "rows": rows}, {
                 "kind": "mutation" if previous is None else "crossover-mutation",
                 "parents": parents, "mutations": mutations, "attempt": attempt,

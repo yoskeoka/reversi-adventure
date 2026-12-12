@@ -462,7 +462,7 @@ def query_cli_v2(settings: dict, identifier: str, board: str, side: str,
         return seat.choose_v2(identifier, board, side, selection, settings)
 
 
-def play_game(game: dict) -> list[dict]:
+def play_game(game: dict, *, initialize_oracle=initialize_gtp) -> list[dict]:
     opening = game["opening"]
     board, side = opening["board"], opening["side"]
     steps = []
@@ -474,7 +474,7 @@ def play_game(game: dict) -> list[dict]:
             if settings["kind"] == "oracle":
                 require(selection is None, "version 2 selection requires project CLI seats")
                 seat = stack.enter_context(gtp_session(settings))
-                initialize_gtp(seat, opening)
+                initialize_oracle(seat, opening)
                 gtp_seats[color] = seat
             else:
                 seat = stack.enter_context(cli_session(settings))
