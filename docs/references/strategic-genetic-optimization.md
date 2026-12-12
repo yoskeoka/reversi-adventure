@@ -1087,7 +1087,7 @@ XOT は12石の盤面から始まるため、行1〜8の係数を固定する。
 
 0073 では現在の既定プロファイルを相手に、6つの旧特徴を4つの15着手帯ごとに1特徴ずつゼロ化した24カードを測定した。対象区間の3 phase 以外は変更せず、`frontier=+10` の phases 4–7 を含む全係数を保持した。各カードは標準初期盤25先後ペアと XOT 25先後ペア、計100局。24カード共通の tuning opening allocation を使い、得点率・区間は先後ペアを単位とした10,000回の層別 bootstrap（seed 6904）で算出した。
 
-比較 baseline は `models/strategic/default-v2.json`（SHA-256 ``d4a93258412385eff8ccff4677281dec7652eef53dd32fdb5da4d3ad690b4055`）。CLI は実装 commit ``6e94a2fc504affb096b846c80316f0de7a49b67d` から release build し、SHA-256 は ``08ef7785b4d867db241382d26bc535663259573eee4bcf3ef67f2a016e0014e1`。固定検索設定は深さ4、12空きから完全読み、各手1,000,000ノード、watchdog 60秒。24カードすべて100局を完了し、失敗0、offline verify に合格した。標準とXOTの合計得点率はそれぞれ同数50局である。
+比較 baseline は `models/strategic/default-v2.json`（SHA-256 `d4a93258412385eff8ccff4677281dec7652eef53dd32fdb5da4d3ad690b4055`）。CLI は実装 commit `6e94a2fc504affb096b846c80316f0de7a49b67d` から release build し、SHA-256 は `08ef7785b4d867db241382d26bc535663259573eee4bcf3ef67f2a016e0014e1`。固定検索設定は深さ4、12空きから完全読み、各手1,000,000ノード、watchdog 60秒。24カードすべて100局を完了し、失敗0、offline verify に合格した。標準とXOTの合計得点率はそれぞれ同数50局である。
 
 #### Screen 結果
 
