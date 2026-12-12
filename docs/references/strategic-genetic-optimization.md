@@ -188,6 +188,94 @@ Python 探索でも照合した。終局の55黒・7白・2空きを `winner-emp
 `d29fc71fdb5ac8a9c9f8a3502011d944d4fc3e125604b4db427b2e1a30f8a33b`、
 局面診断は `1aaea25b96817e98cee3310c1cc9a12d728e2c4628d1f97c3e8431d8966dfddb`。
 
+### 後続仮説の試行
+
+0070の継続条件に従い、各仮説を別カード・別候補として評価する。20局の先行判定が
+10/20点未満ならそこで停止し、10/20点以上の場合だけ残り80局を明示的に続行する。
+特徴係数と適用区間は候補プロファイルに固定し、結果を見て同じカードの設定を変更しない。
+
+最初の後続候補は `frontier` 単独、係数 `+1`、着手1〜15。カードは100局分を凍結し、
+10標準初期盤ペアの20局で停止した。候補は9勝0分11敗、得点9/20（45%）で、継続条件に
+届かなかった。これは標準初期盤だけの早期フィルターであり、XOTを含む100局評価でも
+特徴全体の否定でもない。対象区間で特徴寄与が非ゼロだった観測は150件中109件で、
+代表局面では10〜11手目の着手が変わった。失敗局は0件。
+オフライン再生検証: 合格。
+
+- 保存先: `.local/reversi-ai-runs/0071-frontier/pilot/card`
+- manifest digest: `7103ce30ee776e3433171aeae3f4092c7f03894d1779b05369ad95dc797d033d`
+- `report.json` SHA-256: `10403604e9521c5162f384cccf925e4075f93f05e126da60f19c3e8c023bb7eb`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
+次に `potential_mobility` 単独を係数 `+1`、着手16〜35で評価した。20局は9勝0分11敗、
+得点9/20（45%）で継続条件に届かず、規定どおり停止した。標準初期盤の先行10ペアのみで、
+XOTを含む100局判定ではない。特徴寄与は200観測中183件で非ゼロ、20〜24手目に
+着手変化の例があった。失敗局は0件。係数+1のこの設定は中盤の改善を示さなかった。
+オフライン再生検証: 合格。
+
+- 保存先: `.local/reversi-ai-runs/0072-potential-mobility-mid/card`
+- manifest digest: `56c429a91ebe5dd9f7f765093776ec2b9f6be0309a214d6e33cbfae1f9926235`
+- `report.json` SHA-256: `1457bac85e9edb3e150c25a7e676e97bb10d89af76bd763963bf00be3795c71e`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
+`corner_access` は係数 `+1`、着手1〜25で評価した。先行20局は10/20点で継続条件を
+満たしたため、100局まで完了した。結果は49勝2分49敗、得点率50.0%で、改善は確認できない。
+標準は25勝0分25敗、XOTは24勝2分24敗。標準の625観測では特徴値・寄与とも非ゼロが0件、
+XOTでは425観測中7件だけが非ゼロで、代表ルートの着手変化はなかった。早い着手範囲では
+係数+1のcorner accessはほぼ働かなかった。失敗局は0件。
+オフライン再生検証: 合格。
+
+- 保存先: `.local/reversi-ai-runs/0073-corner-access-early/card`
+- manifest digest: `0e3b8cdcadfd84042a2251f0be41f8399511d8cd76f84e1b3b69e28071cce605`
+- `report.json` SHA-256: `7a53acab20b0fcc3000663cfa46cf696359a1f3c87381419d0fbe88f746b7e54`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
+中盤の `frontier` は係数 `+1`、着手16〜35で評価した。先行20局が10/20点だったため
+100局まで続行した。結果は54勝3分43敗、得点率55.5%（95%区間48.5〜62.5%）。標準は
+28勝0分22敗（56%）、XOTは26勝3分21敗（55%）。500観測中448件で寄与が非ゼロとなり、
+17〜24手目の着手変化を確認した。失敗局は0件。区間は50%を含むため改善確定ではないが、
+独立した確認試験に進める候補として残す。
+オフライン再生検証: 合格。
+
+- 保存先: `.local/reversi-ai-runs/0074-frontier-mid/card`
+- manifest digest: `e6a23e1ffac6eae6768dfefc33fa9f9b85cc6b83dd634bb4b28bce973cfdc70a`
+- `report.json` SHA-256: `3b70864671cd7012b1a79e782cc28b70459df2feb97ce2868be9c46dc38a4cda`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
+終盤の `odd_region_access` は係数 `+1`、着手41〜48で単独評価した。先行20局が10/20点
+だったため100局まで続行。結果は48勝2分50敗、得点率49.0%（95%区間47〜50%）。標準は
+25勝0分25敗、XOTは23勝2分25敗。200観測中111件で寄与が非ゼロだったが、代表ルートの
+着手変化はなく、改善は確認できない。`even_region_access` は別特徴のため、この結果には
+含めていない。失敗局は0件。
+オフライン再生検証: 合格。
+
+- 保存先: `.local/reversi-ai-runs/0075-odd-region-access-corrected/card`
+- manifest digest: `cfdb77a55f430eeb593701437b999bf69cf9a564f3dcb9b2fca4caa7e0bcca6e`
+- `report.json` SHA-256: `350883c81c04e78c55c66ea777d91a8284cd64b59a6535eb45bbe82a8791c81e`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
+対照として `even_region_access` も係数 `+1`、着手41〜48で単独評価した。先行20局は
+11/20点で継続条件を満たし、100局を完了。結果は50勝2分48敗、得点率51.0%
+（95%区間50〜53%）。標準は26勝0分24敗（52%）、XOTは24勝2分24敗（50%）。200観測中
+80件で寄与が非ゼロだったが、代表ルートの着手変化はなかった。区間は50%を含み、改善は
+確認できない。odd/evenのどちらも単独係数+1では強さの根拠にならなかった。失敗局は0件。
+オフライン再生検証: 合格。
+
+- 保存先: `.local/reversi-ai-runs/0076-even-region-access/card`
+- manifest digest: `dea79b7190d6a8486ed52ee2b6cd5e6e87c81ec9dc310af3c5e7b21ad21a8866`
+- `report.json` SHA-256: `3d780500061703abe56a0cad80307bc318d8c04a0761cb12b59750c7eaecfcad`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
+序盤の `potential_mobility` は係数 `+1`、着手1〜15で評価した。先行20局は6勝1分13敗、
+得点6.5/20（32.5%）で継続条件に届かず、標準初期盤のみで停止した。特徴寄与は150観測中
+125件で非ゼロ、5手目に複数の着手変化があったが、結果は候補に不利だった。XOTを含む
+100局判定ではない。失敗局は0件。
+オフライン再生検証: 合格。
+
+- 保存先: `.local/reversi-ai-runs/0077-potential-mobility-early/card`
+- manifest digest: `7e5de797717416155c462d51dc9829cdf3df3c61f336cf0e916e906c65915acc`
+- `report.json` SHA-256: `e46870510cbf658f126fae4341acff43fb7e25b4bdb19e5d7a82363bedd1b649`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
 序中盤の Oracle 推定が必要なら、通常棋譜から異なる盤面を12〜24件選ぶ。
 選定ファイルは `game`（カード上の対局 ID）、`empties`（着手直前の空き数）、
 `case`（`example`、`counterexample` または `control`）、`reason` のオブジェクト配列。
