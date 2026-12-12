@@ -237,6 +237,17 @@ XOTでは425観測中7件だけが非ゼロで、代表ルートの着手変化�
 - `report.json` SHA-256: `3b70864671cd7012b1a79e782cc28b70459df2feb97ce2868be9c46dc38a4cda`
 - CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
 
+終盤の `odd_region_access` は係数 `+1`、着手41〜48で単独評価した。先行20局が10/20点
+だったため100局まで続行。結果は48勝2分50敗、得点率49.0%（95%区間47〜50%）。標準は
+25勝0分25敗、XOTは23勝2分25敗。200観測中111件で寄与が非ゼロだったが、代表ルートの
+着手変化はなく、改善は確認できない。`even_region_access` は別特徴のため、この結果には
+含めていない。失敗局は0件。
+
+- 保存先: `.local/reversi-ai-runs/0075-odd-region-access-corrected/card`
+- manifest digest: `cfdb77a55f430eeb593701437b999bf69cf9a564f3dcb9b2fca4caa7e0bcca6e`
+- `report.json` SHA-256: `350883c81c04e78c55c66ea777d91a8284cd64b59a6535eb45bbe82a8791c81e`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
 序中盤の Oracle 推定が必要なら、通常棋譜から異なる盤面を12〜24件選ぶ。
 選定ファイルは `game`（カード上の対局 ID）、`empties`（着手直前の空き数）、
 `case`（`example`、`counterexample` または `control`）、`reason` のオブジェクト配列。
