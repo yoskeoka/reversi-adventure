@@ -662,3 +662,12 @@ XOT は12石の盤面から始まるため、行1〜8の係数を固定する。
 - manifest payload digest: `8b613d579e7567fb1b91f40036345ea0376784abc547a2aff44c2d806622ee8a`
 - verified report payload digest: `c4b24f4c5a056a4f6bd9bece280441b75c026ac76bdc1fe95625a621bcdf4d39`
 - report.json SHA-256: `eccdc8761f094e6d2c2cbf949c1904a25e7a85a47cd3a46d05ca255ec13d8852`
+
+#### 06. `potential_mobility` 16–35、係数 +10
+
+- 結果: 45勝1分54敗、得点率 45.5%、ペア単位95%区間 36.0%〜55.0%、失敗 0局。
+- 標準/XOT: 46.0% / 45.0%。候補黒/白: 45.0% / 46.0%。
+- 候補側の対象特徴: 選択着手で非ゼロ 976/1000、合法手で非ゼロ 976/1000。
+- manifest payload digest: `63b07c2bbb66d1f1f5d99fe9a9866f13a6e3e00b37a28b38c190072fc9764685`
+- verified report payload digest: `81a732e4abe9cb29990a1d453d3283b5673ee9d86fb0cd10dea6cba79edee143`
+- report.json SHA-256: `9db5b5bb166c677e5af1bb81e14af39a7fb3fe342249defb050636417274f8c1`
