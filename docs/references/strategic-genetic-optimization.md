@@ -259,6 +259,16 @@ XOTでは425観測中7件だけが非ゼロで、代表ルートの着手変化�
 - `report.json` SHA-256: `3d780500061703abe56a0cad80307bc318d8c04a0761cb12b59750c7eaecfcad`
 - CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
 
+序盤の `potential_mobility` は係数 `+1`、着手1〜15で評価した。先行20局は6勝1分13敗、
+得点6.5/20（32.5%）で継続条件に届かず、標準初期盤のみで停止した。特徴寄与は150観測中
+125件で非ゼロ、5手目に複数の着手変化があったが、結果は候補に不利だった。XOTを含む
+100局判定ではない。失敗局は0件。
+
+- 保存先: `.local/reversi-ai-runs/0077-potential-mobility-early/card`
+- manifest digest: `7e5de797717416155c462d51dc9829cdf3df3c61f336cf0e916e906c65915acc`
+- `report.json` SHA-256: `e46870510cbf658f126fae4341acff43fb7e25b4bdb19e5d7a82363bedd1b649`
+- CLI source commit: `e7d6ca6084c8b88a1c30f48b4e5d086fdf83c1af`
+
 序中盤の Oracle 推定が必要なら、通常棋譜から異なる盤面を12〜24件選ぶ。
 選定ファイルは `game`（カード上の対局 ID）、`empties`（着手直前の空き数）、
 `case`（`example`、`counterexample` または `control`）、`reason` のオブジェクト配列。
