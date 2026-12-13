@@ -23,14 +23,18 @@ Addresses: N/A — 0060 の実装後の学習方針変更。0058 のラベル保
    実装より先に更新する。以降のパスの基点は `tools/reversi-ai-training/`。
    新規0060の既定を次の方式に固定し、単体学習でも同方式を明示指定できるようにする。
    既存の単体コマンドの再現用途、旧runと既存成果物の意味を保つ。
-   - phase は着手済みの手数。パスで進めない。固定序盤の0はゼロ、1–9は従来の
-     検証済みラベルで個別学習する。10–59は先頭を `10 + 5 * ((phase - 10) // 5)`
+   - phase は着手済みの手数。パスで進めない。0058の固定序盤は0060経由でも
+     `table32_data.py` の fixed_rows（226行以降）から0–9の検証済みラベルで個別学習する。
+     phase 0の固定ゼロは既存の `opening_coverage` 経路だけに限る。
+    10–59は先頭を `10 + 5 * ((phase - 10) // 5)`
      とする連続5枠（10–14、15–19、…、50–54、55–59）。60の枠は作らない。
    - 部分学習で指定範囲が境界をまたいで一部だけを含む場合は、固定区間と指定範囲の
      共通部分だけで学習・出力し、実際の対象を明記する。範囲外を学習済みにしない。
      規模拡大の標準手順は10–59全体。指定した手の不足を隣の手で補わない。
 2. (MODIFY) `table32_scale.py` の configured・prepare（40–172行）、training_trial・
    program・replay（254–416行）と `table32.py` の settings・prepare・load（123–288行）で
+   単体の main（1020行以降）の prepare に `--phase-grouping five-ply-v1` を追加し、
+   未指定は単体の従来動作、未知の値はエラーとする。0060は新規作成時に明示して渡す。
    方式の版、所属phase一覧、入力順序とdigestを親子のmanifest・検証に反映する。
    方式未記録の旧runは旧規約で識別し、設定やソースの照合を緩めない。
    `table32_verify.py` の check_shard_compatibility・shard_games（41–62行）を通った
@@ -44,7 +48,8 @@ Addresses: N/A — 0060 の実装後の学習方針変更。0058 のラベル保
    `table32_model.py` の phase・feature_contract（47–93行）と
    `rust/reversi-ai/src/eval/table32.rs`（リポジトリ直下、17–21、202–249、304–316行）の
    60枠、部分モデルの参照規則、評価時のphase、追跡マスクを維持する。
-4. (MODIFY) `table32.py` の cycle・learn_phases、`table32_scale.py` の program、
+4. (MODIFY) `table32_extract.py` の build・_scale_coverage（15行・221行以降）、
+   `table32.py` の cycle・learn_phases、`table32_scale.py` の program、
    `table32_verify.py` の verify（106行以降）で集計・再検証する。
    - 同じ対局の連続局面は相関する。同一ゲームのsplit固定、盤面と手番のD4重複除外、
      予約・露出除外、元phaseごとの局面数・局数下限とprefix別内訳を維持する。
@@ -55,7 +60,7 @@ Addresses: N/A — 0060 の実装後の学習方針変更。0058 のラベル保
      検証行がない場合は欠測とする。0060の独立対局の判定基準は維持する。
    - 学習進捗のphaseには対象の先頭を使い、区間と照合できるcheckpointを残す。
      Adam更新と整数化提案の完了数・設定上限、早期停止、段階の開始・終了・停止、
-     経過秒と可読時間、既定10単位と `--progress-every` は既存仕様に従う。
+     経過秒と可読時間、既定間隔（0060は10単位、単体は1単位）と `--progress-every` は既存仕様に従う。
      再開時は完了済み区間を再学習せず、途中の整数化も続行する。オフライン検証で
      所属、入力、集計、各枠の重みを再計算し、改変を拒否する。
 5. (MODIFY) `README.md` に10–59と固定序盤を含む0–59の設定例、検証済みshardの再利用、
@@ -68,9 +73,14 @@ Addresses: N/A — 0060 の実装後の学習方針変更。0058 のラベル保
 
 - (MODIFY) `tests/test_table32_cycle_optimizer.py`、`tests/test_table32_scale.py`、
   `tests/test_table32_model.py` で0、9/10、14/15、49/50、54/55、59、部分範囲、
-  不足停止、旧形式を検証する。10–59で最適化と整数化は各10回、出力は50枠。
+  不足停止、旧形式を検証する。10–59で最適化と整数化は各10回、中終盤は10表を50枠へ展開する。
+  10–59だけの部分出力と、0–9を含めた完全版の全60キー（0–59）を区別して検証する。
   区間内の全行が寄与し、隣の区間の行が混ざらず、同一区間の出力が一致することを確認する。
-- 同一対局5行なら1局、同じ開始盤面からの別対局なら2局・開始1種類となる例、
+- (MODIFY) `tests/test_table32_cli.py` で単体の明示指定・省略・不正値とmanifestへの保存、
+  0058の非ゼロのphase 0教師とopening_coverageの固定ゼロを区別して確認する。
+- (MODIFY) `tests/test_table32_data.py` で区間・splitごとにD4同型の開始を1種類と数え、
+  validation欠測時は損失がnullとなることを関連の学習テストで確認する。
+  同一対局5行なら1局、同じ開始盤面からの別対局なら2局・開始1種類となる例、
   split混入防止、手別損失、再開と連続実行の一致、所属や1枠だけの改変拒否を検証する。
 - リポジトリ直下で `python3 -m unittest discover -s tools/reversi-ai-training/tests -p 'test_table32*.py'`
   と `cargo test -p reversi-ai table32` を実行し、既存Rust CLIでもfixture出力を読み込む。
