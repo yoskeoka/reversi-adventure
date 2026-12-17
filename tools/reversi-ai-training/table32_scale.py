@@ -38,7 +38,7 @@ def absolute(value):
 
 
 def configured(config):
-    allowed = set(DEFAULTS) | REQUIRED
+    allowed = set(DEFAULTS) | REQUIRED | {"reuse_shard_checkouts"}
     st.require(isinstance(config, dict) and REQUIRED <= config.keys() <= allowed,
                "invalid scale configuration fields")
     config = {**DEFAULTS, **config}
@@ -60,6 +60,14 @@ def configured(config):
         st.require(isinstance(config[name], list), f"{name} must be a list")
         config[name] = [str(absolute(path).resolve()) for path in config[name]]
         st.require(len(set(config[name])) == len(config[name]), f"duplicate {name}")
+    if "reuse_shard_checkouts" in config:
+        checkouts = config["reuse_shard_checkouts"]
+        st.require(isinstance(checkouts, dict), "reuse_shard_checkouts must map shard roots to source checkouts")
+        resolved = {str(absolute(shard).resolve()): str(absolute(checkout).resolve())
+                    for shard, checkout in checkouts.items()}
+        st.require(len(resolved) == len(checkouts) and resolved.keys() <= set(config["reuse_shards"]),
+                   "reuse_shard_checkouts must name distinct roots listed in reuse_shards")
+        config["reuse_shard_checkouts"] = resolved
     st.require(all(config[name] is not None for name in ("fixed_opening_corpus", "fixed_opening_labels"))
                if start < 10 else all(config[name] is None for name in ("fixed_opening_corpus", "fixed_opening_labels")),
                "0–9 requires both fixed input roots")
@@ -88,11 +96,12 @@ def configured(config):
     return config
 
 
-def namespaces(config, root, producer, *, start, end, extra_exposure=()):
+def namespaces(config, root, producer, *, start, end, extra_exposure=(), phase_grouping=None):
     return dict(
         run_root=root, candidate_executable=Path(config["candidate_executable"]),
         candidate_source_commit=config["candidate_source_commit"], scale_producer=producer,
         phase_start=start, phase_end=end, generation_prefix=min(max(10, start), 58),
+        phase_grouping=phase_grouping,
         seed=config["seed"], max_steps=config["max_steps"], max_proposals=config["max_proposals"],
         data_0058=True, train_per_prefix=1, validation_per_prefix=1, test_per_prefix=1,
         early_positions=12, early_candidates_per_phase=1, pool_sequences=1,
@@ -136,7 +145,7 @@ def prepare(root, config):
                        "scale root overlaps fixed input")
     producer = table32.clean_commit()
     args = argparse.Namespace(**namespaces(config, root, producer, start=config["phase_start"],
-                                          end=config["phase_end"]))
+                                          end=config["phase_end"], phase_grouping=table32.model.FIVE_PLY))
     settings = table32.settings(args)
     executable = st.pin(args.candidate_executable)
     st.require(os.access(executable["path"], os.X_OK), "candidate is not executable")
@@ -150,9 +159,10 @@ def prepare(root, config):
     reused, reused_plans = [], []
     for path in config["reuse_shards"]:
         source = Path(path)
-        m, _ = table32.load(source)
+        checkout = config.get("reuse_shard_checkouts", {}).get(path)
+        m, _ = verifier.load_shard(source, source_checkout=checkout)
         verifier.check_shard_compatibility(m, identity)
-        reused.append(verifier.generation_shard(source, m))
+        reused.append(verifier.generation_shard(source, m, source_checkout=checkout))
         reused_plans.append(m["generation_plan"])
     validate_seed_ranges(config, reused_plans)
     fixed = []
@@ -162,6 +172,8 @@ def prepare(root, config):
             round_config.get("fixed_limit_per_phase"), prior_fixed=fixed[-1] if fixed else None)
             if config["phase_start"] < 10 else None)
     manifest = {"version": VERSION, "settings": config, "limits": config["budgets"],
+                "phase_grouping": args.phase_grouping,
+                "phase_groups": table32.model.phase_groups(args.phase_start, args.phase_end, args.phase_grouping),
                 "producer_commit": producer, "sources": table32.source_hashes(), "root": str(root),
                 "candidate": executable, "baseline": baseline, "input_pins": pins,
                 "fixed": fixed, "reused": reused}
@@ -175,7 +187,16 @@ def load(root):
     st.require(manifest == st.seal(manifest) and manifest["version"] == VERSION
                and manifest["root"] == str(root) and manifest["sources"] == table32.source_hashes(),
                "scale manifest or producer inputs changed")
-    configured(manifest["settings"])
+    config = configured(manifest["settings"])
+    if "phase_grouping" in manifest or "phase_groups" in manifest:
+        st.require(manifest.get("phase_grouping") == table32.model.FIVE_PLY
+                   and manifest.get("phase_groups") == table32.model.phase_groups(
+                        config["phase_start"], config["phase_end"], table32.model.FIVE_PLY),
+                   "scale phase grouping differs")
+    checkouts = config.get("reuse_shard_checkouts", {})
+    st.require([(shard["root"], shard.get("source_checkout")) for shard in manifest["reused"]]
+               == [(path, checkouts.get(path)) for path in config["reuse_shards"]],
+               "scale reused shard order or source checkout differs")
     for pin in [manifest["candidate"], manifest["baseline"], *manifest["input_pins"]]:
         st.check_pin(pin)
     for fixed in manifest["fixed"]:
@@ -312,6 +333,7 @@ def program(root, manifest, parent, progress, state):
     config = manifest["settings"]
     producer = manifest["producer_commit"]
     start, end = config["phase_start"], config["phase_end"]
+    grouping = manifest.get("phase_grouping")
     shards = list(manifest["reused"])
     prior_coverage, match_exposures, holdout_exposures, generated = None, [], [], 0
     rounds = state["rounds"]
@@ -330,10 +352,13 @@ def program(root, manifest, parent, progress, state):
             trial += 1
             path = folder / f"trial-{trial:03}"
             scale = {"shards": list(shards), "minima": minima, "prior_coverage": prior_coverage}
-            common = namespaces(config, path, producer, start=start, end=end, extra_exposure=match_exposures)
+            common = namespaces(config, path, producer, start=start, end=end, extra_exposure=match_exposures,
+                                phase_grouping=grouping)
             args = argparse.Namespace(**common, scale=scale, scale_generation_plan=[], scale_fixed=fixed)
             m = ensure_prepared(parent, path, f"r{index}-trial{trial}", args, table32.prepare)
             st.require(m["scale"] == scale and m["fixed_openings"] == fixed and not m["generation_plan"]
+                       and m["settings"].get("phase_grouping") == grouping
+                       and m.get("phase_groups") == manifest.get("phase_groups")
                        and m["candidate_executable"] == manifest["candidate"]
                        and m["baseline"] == manifest["baseline"], "trial inputs differ")
             report = training_trial(path, m, parent, progress)
@@ -384,7 +409,9 @@ def program(root, manifest, parent, progress, state):
                       "path": str(match_root)}
         rounds.append({"round": index, "trial": trial, "match": match_info,
                        "coverage": coverage, "fixed_openings": fixed["coverage"] if fixed else {},
-                       "candidate": report["candidate_digest"]})
+                       "candidate": report["candidate_digest"],
+                       **({"training_report": {"path": str(path / "report.json"), "digest": st.digest(report)}}
+                          if grouping is not None else {})})
         match_exposures.append(str(match_root / match["match_exposure_keys"]["path"]))
         holdout_exposures.append(str(match_root / match["exposure_keys"]["path"]))
         if match["games"] == 200 and match["points"] > 100:

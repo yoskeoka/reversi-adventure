@@ -7,12 +7,25 @@ import math
 import table32_store as st
 
 
-def generation_shard(root, manifest=None, *, expected_specs=None, progress=None):
+def load_shard(root, *, source_checkout=None):
+    from table32 import load, source_hashes
+
+    if source_checkout is None:
+        return load(root)
+    # Historical producers are checked against their complete recorded source
+    # inventory. Only read-only shard replay may supply an alternate checkout.
+    checkout = Path(source_checkout).resolve(strict=True)
+    return load(root, _expected_sources=source_hashes(checkout))
+
+
+def generation_shard(root, manifest=None, *, expected_specs=None, progress=None,
+                     source_checkout=None):
     """Verify a complete shard and bind its journal to the exact inputs."""
-    from table32 import Driver, generate_games, load
+    from table32 import Driver, generate_games
 
     root = Path(root).resolve(strict=True)
-    loaded, _ = load(root)
+    checkout = None if source_checkout is None else Path(source_checkout).resolve(strict=True)
+    loaded, _ = load_shard(root, source_checkout=checkout)
     st.require(manifest is None or loaded == manifest, "generation shard manifest changed")
     specs = loaded["generation_plan"]
     st.require(bool(specs) and (expected_specs is None or specs == expected_specs)
@@ -23,15 +36,16 @@ def generation_shard(root, manifest=None, *, expected_specs=None, progress=None)
     start, end = generate_games(driver, specs)
     driver.finish()
     st.require(start == 0 and end == len(specs), "generation shard receipts differ")
-    return {"root": str(root), "manifest_digest": st.digest(loaded),
-            "generation_prefix_digest": driver.journal.previous, "games": end}
+    reference = {"root": str(root), "manifest_digest": st.digest(loaded),
+                 "generation_prefix_digest": driver.journal.previous, "games": end}
+    if checkout is not None:
+        reference["source_checkout"] = str(checkout)
+    return reference
 
 
 def shard_specs(reference):
     """Read the frozen shard plan without materializing any game receipts."""
-    from table32 import load
-
-    source, _ = load(Path(reference["root"]))
+    source, _ = load_shard(Path(reference["root"]), source_checkout=reference.get("source_checkout"))
     specs = source["generation_plan"]
     st.require(st.digest(source) == reference["manifest_digest"] and len(specs) == reference["games"],
                "generation shard manifest or game count changed")
@@ -39,8 +53,12 @@ def shard_specs(reference):
 
 
 def check_shard_compatibility(source, manifest):
-    st.require(all(source[key] == manifest[key] for key in ("baseline", "candidate_executable",
-               "candidate_source_commit", "catalog_digest", "score_contract")),
+    # Each manifest verifies its original pins. Compatibility uses their
+    # contents so an identical binary or baseline can live in another checkout.
+    st.require(all(source[key]["sha256"] == manifest[key]["sha256"]
+                   for key in ("baseline", "candidate_executable"))
+               and all(source[key] == manifest[key] for key in
+                       ("candidate_source_commit", "catalog_digest", "score_contract")),
                "generation shard runtime or model identity differs")
     old, current = source["settings"], manifest["settings"]
     st.require(all(old[key] == current[key] for key in ("time_limit_ms", "node_limit",
@@ -51,12 +69,15 @@ def check_shard_compatibility(source, manifest):
 
 def shard_games(reference, manifest):
     """Yield a pinned shard's games only after provenance and semantic replay."""
-    from table32 import _events, load
+    from table32 import _events
 
     root = Path(reference["root"])
-    source, _ = load(root)
+    checkout = reference.get("source_checkout")
+    source, _ = load_shard(root, source_checkout=checkout)
     check_shard_compatibility(source, manifest)
-    st.require(generation_shard(root, source, progress=lambda *_: None) == reference, "generation shard reference changed")
+    st.require(generation_shard(root, source, progress=lambda *_: None,
+                                source_checkout=checkout) == reference,
+               "generation shard reference changed")
     yield from _events(root, 0, reference["games"])
 
 

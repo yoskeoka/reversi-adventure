@@ -1,4 +1,4 @@
-"""Disk-backed split exclusion and one-phase-at-a-time training rows."""
+"""Disk-backed split exclusion and ordered training rows."""
 from __future__ import annotations
 
 import collections
@@ -15,13 +15,20 @@ import table32_store as st
 def build(games, labels, specs, folder, *, early_limit, limits=None, target_phases=None,
           expected_prefixes=None, trusted_import_count=0, train_collision_priority=False,
           opening_coverage=False, fixed_rows=(), coverage_minima=None, reserved_keys=(),
-          scale_minima=None, prior_coverage=None, excluded_keys=(), on_phase=None):
+          scale_minima=None, prior_coverage=None, excluded_keys=(), on_phase=None,
+          phase_groups=None):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     selected = tuple(range(60)) if target_phases is None else tuple(target_phases)
-    st.require(bool(selected) and len(set(selected)) == len(selected)
-               and all(type(p) is int and 0 <= p < 60 for p in selected),
+    st.require(bool(selected) and all(type(p) is int and 0 <= p < 60 for p in selected),
                "invalid target phases")
+    selected_set = set(selected)
+    st.require(len(selected_set) == len(selected),
+               "invalid target phases")
+    if phase_groups is not None:
+        st.require(all(group for group in phase_groups)
+                   and [p for group in phase_groups for p in group] == sorted(selected),
+                   "phase groups differ from extraction targets")
     if expected_prefixes is None:
         expected_prefixes = sorted({spec["prefix_length"] for spec in specs})
     # Preserve legacy keys while reporting operator-selected and imported
@@ -42,9 +49,14 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
     with tempfile.TemporaryDirectory(prefix="table32-split-") as temporary:
         db = sqlite3.connect(str(Path(temporary) / "rows.sqlite"))
         db.execute("PRAGMA cache_size=-8192")
-        db.execute("CREATE TABLE rows (ordinal INTEGER PRIMARY KEY, id TEXT UNIQUE, key TEXT, split TEXT, phase INTEGER, prefix INTEGER, value TEXT)")
-        def add(row):
-            if row["phase"] not in selected:
+        db.execute("CREATE TABLE rows (ordinal INTEGER PRIMARY KEY, id TEXT UNIQUE, key TEXT, "
+                   "split TEXT, phase INTEGER, prefix INTEGER, value TEXT, origin INTEGER)")
+        if phase_groups is not None:
+            db.execute("CREATE TABLE origins (ordinal INTEGER PRIMARY KEY, shard TEXT, "
+                       "game_id TEXT, start_key TEXT, UNIQUE(shard, game_id))")
+
+        def add(row, origin=None):
+            if row["phase"] not in selected_set:
                 return
             split, phase, length = row["split"], row["phase"], row["prefix_length"]
             raw_counts[(split, phase)] += 1
@@ -60,14 +72,14 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
             if scaling and row["canonical_key"] in excluded:
                 breakdown[(split, phase, length)]["exposure_rows"] += 1
                 return
-            db.execute("INSERT INTO rows(id,key,split,phase,prefix,value) VALUES (?,?,?,?,?,?)",
-                       (row["id"], row["canonical_key"], split, phase, length, st.blob(row).decode()))
+            db.execute("INSERT INTO rows(id,key,split,phase,prefix,value,origin) VALUES (?,?,?,?,?,?,?)",
+                       (row["id"], row["canonical_key"], split, phase, length, st.blob(row).decode(), origin))
         game_count = 0
         for game_count, game in enumerate(games, 1):
             st.require(game_count <= len(specs) and game["spec"] == specs[game_count-1],
                        "generation differs from frozen plan")
+            spec = game["spec"]
             if game_count <= trusted_import_count:
-                spec = game["spec"]
                 rows = [{"id": f"{spec['game_id']}-{cursor:03}", "game_id": spec["game_id"],
                          "split": spec["split"], "prefix_length": spec["prefix_length"],
                          "board": turn["board"], "side": turn["side"],
@@ -83,14 +95,20 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
                 # decisions remain exposures but cannot leak into another split.
                 rows = rows[:1]
             if coverage_minima is not None or scaling:
-                spec = game["spec"]
                 run_games[(spec["split"], spec["prefix_length"])] += 1
-                for phase in {row["phase"] for row in rows if row["phase"] in selected}:
+                for phase in {row["phase"] for row in rows if row["phase"] in selected_set}:
                     reached[(spec["split"], phase)] += 1
                     if scaling:
                         breakdown[(spec["split"], phase, spec["prefix_length"])]["reached_games"] += 1
+            origin = None
+            if phase_groups is not None and any(row["phase"] in selected_set for row in rows):
+                opening = game["opening"]
+                start_key = inputs.position_key(opening["board"], opening["side"])
+                origin = game_count
+                db.execute("INSERT INTO origins VALUES (?,?,?,?)",
+                           (origin, spec.get("shard_id", ""), spec["game_id"], start_key))
             for row in rows:
-                add(row)
+                add(row, origin)
         st.require(game_count == len(specs), "generation incomplete")
         label_count = 0
         for label_count, label in enumerate(labels, 1):
@@ -118,15 +136,17 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
         db.commit()
         paths = {}
         completed = 0
+        retained = ("FROM rows JOIN first_row f ON rows.ordinal=f.ordinal "
+                    "LEFT JOIN collisions c ON rows.key=c.key LEFT JOIN train_priority t ON rows.key=t.key "
+                    "WHERE (c.key IS NULL OR (t.key IS NOT NULL AND rows.split='train')) ")
         for split in ("train", "validation", "test"):
             for phase in range(60):
-                address_counts = collections.Counter() if scaling and split == "train" and phase in selected else None
+                address_counts = (collections.Counter() if scaling and phase_groups is None
+                                  and split == "train" and phase in selected_set else None)
                 path = folder / f"{split}-{phase:02d}.jsonl"
                 with path.open("wb") as stream:
-                    query = ("SELECT rows.value FROM rows JOIN first_row f ON rows.ordinal=f.ordinal "
-                             "LEFT JOIN collisions c ON rows.key=c.key LEFT JOIN train_priority t ON rows.key=t.key "
-                             "WHERE (c.key IS NULL OR (t.key IS NOT NULL AND rows.split='train')) "
-                             "AND rows.split=? AND rows.phase=? ORDER BY rows.ordinal")
+                    query = ("SELECT rows.value " + retained
+                             + "AND rows.split=? AND rows.phase=? ORDER BY rows.ordinal")
                     for (encoded,) in db.execute(query, (split, phase)):
                         row = json.loads(encoded)
                         row["features"] = model.features(row["board"], row["side"])
@@ -149,7 +169,7 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
                     pattern_coverage[phase] = {"observed_addresses": len(address_counts),
                         "address_occurrence_histogram": {str(k): v for k, v in
                             sorted(collections.Counter(address_counts.values()).items())}}
-                if on_phase is not None and phase in selected:
+                if on_phase is not None and phase in selected_set:
                     completed += 1
                     on_phase(f"{phase:02}-{split}", completed, len(selected) * len(inputs.SPLIT_COUNTS))
         with (folder / "excluded.jsonl").open("wb") as stream:
@@ -167,6 +187,8 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
         with (folder / "exposure-keys.jsonl").open("wb") as stream:
             for (key,) in db.execute("SELECT DISTINCT key FROM rows ORDER BY key"):
                 stream.write(st.blob(key))
+        grouped = ({} if phase_groups is None else
+                   {"phase_groups": _group_coverage(db, retained, phase_groups, paths, counts)})
         db.close()
     for name in ("excluded.jsonl", "exposure-keys.jsonl"):
         paths[name] = st.pin(folder / name)["sha256"]
@@ -215,7 +237,28 @@ def build(games, labels, specs, folder, *, early_limit, limits=None, target_phas
             **({"test_unavailable": [p for p in selected if not counts[("test", p)]],
                 "fixed_zero_phases": [0] if 0 in selected else []} if opening_coverage else {}),
             "split_missing": split_missing, "prefix_missing": prefix_missing,
-            **coverage, "status": status}
+            **coverage, **grouped, "status": status}
+
+
+def _group_coverage(db, retained, phase_groups, paths, counts):
+    report = []
+    for phases in phase_groups:
+        by_split = {}
+        report.append({"phases": list(phases), "splits": by_split})
+        phase_params = ",".join("?" for _ in phases)
+        query = ("SELECT COUNT(*), COUNT(DISTINCT start_key) FROM origins WHERE ordinal IN "
+                 "(SELECT rows.origin " + retained
+                 + f"AND rows.split=? AND rows.phase IN ({phase_params}))")
+        for split in inputs.SPLIT_COUNTS:
+            games, starts = db.execute(query, (split, *phases)).fetchone()
+            ordered = []
+            for phase in phases:
+                path = f"{split}-{phase:02d}.jsonl"
+                ordered.append({"phase": phase, "path": path, "sha256": paths[path]})
+            by_split[split] = {"rows": sum(counts[(split, phase)] for phase in phases),
+                               "games": games, "starts": starts,
+                               "inputs": ordered, "input_digest": st.digest(ordered)}
+    return report
 
 
 def _scale_coverage(phases, minima, prior, breakdown, prefix_games, adopted_games,
@@ -246,7 +289,7 @@ def _scale_coverage(phases, minima, prior, breakdown, prefix_games, adopted_game
             summary.update({f"net_{name}": value - previous.get(name, 0)
                             for name, value in summary.items()})
             summary["prefixes"] = by_prefix
-            if split == "train":
+            if split == "train" and phase in pattern_coverage:
                 summary.update(pattern_coverage[phase])
                 summary["net_observed_addresses"] = (
                     summary["observed_addresses"] - previous.get("observed_addresses", 0))

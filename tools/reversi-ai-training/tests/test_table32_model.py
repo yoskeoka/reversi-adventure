@@ -14,6 +14,23 @@ class Table32ModelTests(unittest.TestCase):
     def setUpClass(cls):
         cls.fixture = json.loads((Path(__file__).resolve().parents[3] / "rust/reversi-ai/data/table32-fixture.json").read_text())
 
+    def test_five_ply_fixed_boundaries_and_partial_intersections(self):
+        self.assertEqual(m.phase_groups(9, 15, m.FIVE_PLY), [[9], list(range(10, 15)), [15]])
+        self.assertEqual(m.phase_groups(49, 59, m.FIVE_PLY),
+                         [[49], list(range(50, 55)), list(range(55, 60))])
+        self.assertEqual(m.phase_groups(13, 16, m.FIVE_PLY), [[13, 14], [15, 16]])
+        self.assertEqual(m.phase_groups(13, 16, None), [[13], [14], [15], [16]])
+        with self.assertRaises(ValueError):
+            m.phase_groups(0, 59, "unknown")
+
+    def test_legacy_tables_use_each_original_phase(self):
+        provenance = self.fixture["artifact"]["provenance"]
+        index = m.OFFSETS[16] + 14
+        artifact = m.make_artifact({p: {index: 32 * (p - 9)} if p in (10, 11) else {}
+                                    for p in range(60)}, provenance)
+        self.assertEqual(m.predict(artifact, "B" * 14 + "." * 50, "B"), 1)
+        self.assertEqual(m.predict(artifact, "B" * 14 + "W" + "." * 49, "B"), 2)
+
     def test_shared_fixture(self):
         self.assertEqual(self.fixture["catalog_digest"], m.CATALOG_DIGEST)
         m.validate_artifact(self.fixture["artifact"])

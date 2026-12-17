@@ -26,7 +26,7 @@ def seal_report(root, manifest, report):
         "prefix_digest": report["completed_prefix_digest"]}))
 
 
-def fixture(base):
+def fixture(base, *, grouped=False):
     source, combined = base / "source", base / "combined"
     phases = list(analysis.PHASES)
     manifest = {"version": st.VERSION, "score_contract": training.SCORE_CONTRACT,
@@ -35,13 +35,29 @@ def fixture(base):
                 "baseline": {"path": "/fixture/baseline", "sha256": st.BASELINE_SHA},
                 "settings": {"target_phases": phases, "opening_coverage": {"version": "opening-coverage-v1"}},
                 "generation_plan": [], "historical": {}}
+    grouping = model.FIVE_PLY if grouped else None
+    groups = model.phase_groups(0, 59, grouping)
+    if grouped:
+        manifest["settings"]["phase_grouping"] = grouping
+        manifest["phase_groups"] = groups
     provenance = {"source_kind": "project-owned", "trainer_version": model.TRAINER,
                   "optimizer": model.OPTIMIZER, "seed": 4, "producer_commit": "a" * 40,
                   "input_manifest_digest": st.digest(manifest)}
     board, side = inputs.advance(inputs.rf.INITIAL, "B", "d3")
-    features = model.features(board, side)
+    positions = {1: (board, side, 2)}
+    if grouped:
+        for phase, target in ((10, 3), (11, 7)):
+            opening = inputs.random_prefix({"prefix_length": phase, "stream_seed": phase})
+            positions[phase] = (opening["board"], opening["side"], target)
     weights = {p: {} for p in phases}
-    weights[1] = {features[-1]: -16}
+    for members in groups:
+        table = {}
+        for phase in members:
+            if phase in positions:
+                board, side, _ = positions[phase]
+                table[model.features(board, side)[-1]] = -16
+        for phase in members:
+            weights[phase] = table
     artifact = model.make_artifact(weights, provenance)
     st.atomic(source / "manifest.json", manifest)
     st.atomic(source / "candidate-artifact.json", artifact)
@@ -51,25 +67,35 @@ def fixture(base):
     st.atomic_bytes(source / "exposure.jsonl", exposure)
     coverage = {"outputs": {}, "phase_rows": {split: {} for split in analysis.SPLITS}}
     diagnostics = [{"phase": 0, "source": "fixed-zero", "trained": False, "weights": {}}]
+    extracted = {}
     for phase in phases:
         for split in analysis.SPLITS:
             name = f"{split}-{phase:02d}.jsonl"
             rows = []
-            if (phase, split) == (1, "train"):
-                rows.append({"id": "train-001", "canonical_key": inputs.position_key(board, side),
-                             "board": board, "side": side, "phase": phase, "target": 2, "split": split,
-                             "score_contract": model.SCORE_CONTRACT, "features": features,
+            if phase in positions and split == "train":
+                board, side, target = positions[phase]
+                rows.append({"id": f"train-{phase:03}", "canonical_key": inputs.position_key(board, side),
+                             "board": board, "side": side, "phase": phase, "target": target, "split": split,
+                             "score_contract": model.SCORE_CONTRACT, "features": model.features(board, side),
                              "source_kind": "project-owned-s0-terminal"})
             content = b"".join(st.blob(row) for row in rows)
             st.atomic_bytes(source / "extracted" / name, content)
             coverage["outputs"][name] = sha256(content).hexdigest()
             coverage["phase_rows"][split][str(phase)] = len(rows)
-            if phase and split == "train":
-                counts = analysis.occurrences(rows)[1]
-                state = {"phase": phase, "indices": [features[-1]], "weights": [-16.0]}
-                st.atomic(source / "trained-phases" / f"p{phase:02d}.json", state)
-                diagnostics.append({"phase": phase, "counts": {str(i): count for i, count in counts.items()},
-                                    "float_state_digest": optimizer.state_digest(state)})
+            extracted[(phase, split)] = rows
+    for members in groups[1:]:
+        lead = members[0]
+        table = weights[lead]
+        counts = analysis.occurrences([row for phase in members for row in extracted[(phase, "train")]])[1]
+        state = {"phase": lead, "indices": list(table), "weights": list(map(float, table.values()))}
+        st.atomic(source / "trained-phases" / f"p{lead:02d}.json", state)
+        diagnostic = {"phase": lead, "counts": {str(i): count for i, count in counts.items()},
+                      "float_state_digest": optimizer.state_digest(state)}
+        if grouped:
+            diagnostic.update(phases=members, phase_metrics={
+                str(phase): {split: optimizer.loss(extracted[(phase, split)], table, integer=True)
+                             for split in analysis.SPLITS} for phase in members})
+        diagnostics.append(diagnostic)
     coverage["raw_phase_rows"] = coverage["phase_rows"]
     seal_report(source, manifest, {"status": "complete", "outcome": "training-complete",
                 "candidate_digest": model.digest(artifact), "coverage": coverage, "phases": diagnostics,
@@ -90,6 +116,21 @@ def fixture(base):
 
 
 class AnalyzeTests(unittest.TestCase):
+    def test_grouped_source_reads_shared_float_state_and_compares_phase_losses(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source, combined = fixture(Path(temp), grouped=True)
+            self.assertFalse((source / "trained-phases" / "p11.json").exists())
+            with mock.patch("subprocess.Popen", side_effect=AssertionError("external process")):
+                report = analysis.analyze(combined, [source], True)
+            for phase, integer_mse, float_mse in ((10, 16, 12.25), (11, 64, 56.25)):
+                diagnostic = report["phases"][phase]
+                self.assertEqual(diagnostic["training_phases"], list(range(10, 15)))
+                train = diagnostic["splits"]["train"]
+                self.assertEqual(train["integer"]["mse"], integer_mse)
+                self.assertEqual(train["float"]["mse"], float_mse)
+                self.assertEqual(train["unobserved_in_train_parameters"], 0)
+            self.assertIsNone(report["phases"][12]["splits"]["train"]["float"]["mse"])
+
     def test_runtime_losses_and_read_only_receipt_validation(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

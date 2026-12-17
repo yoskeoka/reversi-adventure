@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import table32_combine as combine
+import table32_data
 import table32_inputs as inputs
 import table32_model as model
 import table32_optimizer as optimizer
@@ -89,7 +90,26 @@ def verified_sources(manifest, artifact, roots):
         if not report_path.is_file():
             report_path = root / "screening-report.json"
         report = saved_diagnostics(root, st.read(report_path))
-        diagnostics = {value["phase"]: value for value in report["phases"]}
+        grouping = record["settings"].get("phase_grouping")
+        groups = [value.get("phases", [value["phase"]]) for value in report["phases"]]
+        if grouping is not None:
+            requested = identity["phases"]
+            st.require(groups == model.phase_groups(requested[0], requested[-1], grouping),
+                       f"source phase group membership differs: {root}")
+        diagnostics = {}
+        for phases, value in zip(groups, report["phases"]):
+            fixed_zero = value["phase"] in record.get("fixed_zero_phases", ())
+            st.require(("phases" in value) == (grouping is not None and not fixed_zero),
+                       f"source phase grouping diagnostics differ: {value['phase']}")
+            if "phases" in value:
+                st.require(phases[0] == value["phase"]
+                           and all(source_artifact["weights"][str(p)] ==
+                                   source_artifact["weights"][str(phases[0])] for p in phases),
+                           f"source phase group weights differ: {value['phase']}")
+                verify_group_occurrences(root, report["coverage"], phases, value["counts"])
+            for phase in phases:
+                st.require(phase not in diagnostics, f"duplicate phase diagnostics: {phase}")
+                diagnostics[phase] = value
         for phase in identity["phases"]:
             st.require(phase not in phase_sources
                        and source_artifact["weights"][str(phase)] == artifact["weights"][str(phase)],
@@ -109,8 +129,10 @@ def read_rows(root, coverage, phase, split):
     keys = set()
     for row in rows:
         key = row["canonical_key"]
+        teacher = row["source_kind"]
+        fixed_label = teacher == table32_data.FIXED_SOURCE and phase < 10 and split == "train"
         st.require(row["split"] == split and row["phase"] == phase and model.phase(row["board"]) == phase
-                   and row["score_contract"] == model.SCORE_CONTRACT and row["source_kind"] in TEACHERS
+                   and row["score_contract"] == model.SCORE_CONTRACT and (teacher in TEACHERS or fixed_label)
                    and type(row["target"]) is int and -64 <= row["target"] <= 64
                    and row["features"] == model.features(row["board"], row["side"])
                    and key == inputs.position_key(row["board"], row["side"]) and key not in keys,
@@ -125,6 +147,15 @@ def occurrences(rows):
     for index, count in direct.items():
         expanded[model.reverse_index(index)] += count
     return direct, expanded
+
+
+def verify_group_occurrences(root, coverage, phases, saved):
+    expanded = Counter()
+    for phase in phases:
+        rows, _, _ = read_rows(root, coverage, phase, "train")
+        expanded.update(occurrences(rows)[1])
+    st.require(saved == {str(index): count for index, count in expanded.items()},
+               f"saved group training parameter occurrences differ: {phases[0]}")
 
 
 def occurrence_summary(counts):
@@ -150,11 +181,14 @@ def phase_report(phase, source, table, include_float):
     root, record, coverage, diagnostic = source
     weights = {int(index): value for index, value in table.items()}
     fixed = phase in record.get("fixed_zero_phases", ())
+    grouped = "phases" in diagnostic
+    state_phase = diagnostic["phase"]
     float_weights = None
     if include_float and not fixed:
-        state = st.read(root / "trained-phases" / f"p{phase:02d}.json")
-        st.require(state["phase"] == phase and optimizer.state_digest(state) == diagnostic["float_state_digest"],
-                   f"final float state differs: {phase}")
+        state = st.read(root / "trained-phases" / f"p{state_phase:02d}.json")
+        st.require(state["phase"] == state_phase
+                   and optimizer.state_digest(state) == diagnostic["float_state_digest"],
+                   f"final float state differs: {state_phase}")
         float_weights = dict(zip(state["indices"], state["weights"]))
 
     splits, previous_keys = {}, set()
@@ -167,22 +201,30 @@ def phase_report(phase, source, table, include_float):
                                coverage["raw_phase_rows"][split][str(phase)])
         if fixed and not rows:
             summary["missing_reason"] = "no-saved-rows-for-fixed-zero-phase"
-        if split == "train":
+        if grouped:
+            observed = sum(str(index) in diagnostic["counts"] for index in direct)
+            expected_integer = diagnostic["phase_metrics"][str(phase)][split]
+            st.require(summary["integer"] == expected_integer,
+                       f"saved integer loss differs: {phase}/{split}")
+        elif split == "train":
             trained_parameters = expanded.keys()
             if not fixed:
                 st.require(diagnostic["counts"] == {str(i): count for i, count in expanded.items()},
                            f"saved training parameter occurrences differ: {phase}")
-        summary["observed_in_train_parameters"] = len(direct.keys() & trained_parameters)
-        summary["unobserved_in_train_parameters"] = len(direct.keys() - trained_parameters)
-        if f"integer_{split}" in diagnostic:
+        if not grouped:
+            observed = len(direct.keys() & trained_parameters)
+        summary["observed_in_train_parameters"] = observed
+        summary["unobserved_in_train_parameters"] = len(direct) - observed
+        if not grouped and f"integer_{split}" in diagnostic:
             st.require(summary["integer"] == diagnostic[f"integer_{split}"],
                        f"saved integer loss differs: {phase}/{split}")
-        if float_weights is not None and f"float_{split}" in diagnostic:
+        if not grouped and float_weights is not None and f"float_{split}" in diagnostic:
             st.require(summary["float"] == diagnostic[f"float_{split}"],
                        f"saved final float loss differs: {phase}/{split}")
         splits[split] = summary
     return {"phase": phase, "source_root": Path(record["root"]).name,
             "source_manifest_digest": record["manifest_digest"],
+            **({"training_phases": diagnostic["phases"]} if grouped else {}),
             "fixed_zero": fixed, "nonzero_export_parameters": len(weights), "splits": splits}
 
 

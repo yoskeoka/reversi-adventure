@@ -19,6 +19,24 @@ import production_cycle
 
 
 class Table32CliTests(unittest.TestCase):
+    def test_prepare_phase_grouping_is_opt_in_and_frozen(self):
+        phases = ["--phase-start", "13", "--phase-end", "16", "--generation-prefix", "13"]
+        help_result = mock.Mock(returncode=0, stdout="trained-table32-partial --fallback-artifact")
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(table32.subprocess, "run", return_value=help_result):
+            folder = Path(temporary)
+            legacy, _ = self.prepare_fixture(folder, phases)
+            self.assertNotIn("phase_grouping", legacy["settings"])
+            self.assertNotIn("phase_groups", legacy)
+            grouped_folder = folder / "grouped"
+            grouped_folder.mkdir()
+            grouped, _ = self.prepare_fixture(grouped_folder, phases + ["--phase-grouping", "five-ply-v1"])
+            self.assertEqual(grouped["settings"]["phase_grouping"], "five-ply-v1")
+            self.assertEqual(grouped["phase_groups"], [[13, 14], [15, 16]])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            table32.main(["prepare", "--phase-grouping", "unknown"])
+        self.assertEqual(error.exception.code, 2)
+
     def test_opening_coverage_prepare_freezes_policy_without_sampling(self):
         help_result = mock.Mock(returncode=0,
                                 stdout="trained-table32-partial --fallback-artifact")
