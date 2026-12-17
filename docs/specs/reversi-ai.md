@@ -671,13 +671,20 @@ profile. Evaluates:
 整数除算する。石差は51石から適用する。候補手項の積和は、同じ深さで比較したルートの
 ヒューリスティック値に加える。0 は寄与なし、負の係数は寄与の向きを逆にする。
 スコアは既存と同じヒューリスティック点を使う。v1 は従来の形式・経路を使う。
-既定値は `models/strategic/default-v2.json` の拡張プロファイルであり、凍結した
-`models/strategic/baseline-v2.json` から phases 4〜7（着手16〜35）の `frontier` だけを
-`+10` に変更する。それ以外の係数は全区間で基準値と同じ。既定プロファイルは指定なしの
-`StrategicEvaluator` と `Default` が使い、`--strategic-profile PATH` または明示的な
-`with_profile` は選択されたプロファイルを使う。基準プロファイルの評価文脈 fingerprint は
-従来どおり共有し、新しい既定値の fingerprint は基準と異なる。v2 の fingerprint は版と
-区間順の全係数で決まる。
+現行の既定値は `models/strategic/default-0074-v2.json` の拡張プロファイルである。
+凍結した `models/strategic/baseline-v2.json` から phases 4〜7（着手16〜35）の
+`frontier` を `+10` にし、さらに phases 7〜9（着手31〜45）の `corner_control` を
+`100` から `80` に変更する。それ以外の係数は基準値と同じ。
+`models/strategic/default-v2.json` は0074の比較入力としてバイト単位で保持し、その SHA-256 は
+`d4a93258412385eff8ccff4677281dec7652eef53dd32fdb5da4d3ad690b4055` である。
+採用した係数表の正規化 SHA-256 は
+`c73ec147606947c215e3dc5ca13cf091b6dc47fc3d0c7e95b96355a37bdd169d`。
+0074の候補 JSON ファイル自体の SHA-256 は
+`1ddffb7cd60fbc90e42d7c38a9df9bb5cc4523e8ea8bb8131fba3f479806323d`。
+既定プロファイルは指定なしの `StrategicEvaluator` と `Default` が使い、
+`--strategic-profile PATH` または明示的な `with_profile` は選択されたプロファイルを使う。
+基準プロファイルの評価文脈 fingerprint は従来どおり共有し、新しい既定値の fingerprint は
+基準と異なる。v2 の fingerprint は版と区間順の全係数で決まる。
 
 既定値の `frontier=+10` は0071の51カード同時スイープから選ばれた暫定変更である。同じ
 スイープ内の得点率・区間はカード選択による多重比較を考慮しないため、独立した強さの確認とは
@@ -1033,6 +1040,12 @@ Simulates a beginner player:
 該当候補がなければ2,200局で完了する。
 確認のペア単位95%区間の下限が50%超かつ両方式の得点率が各50%以上なら採用比較へ進む。
 上限が50%未満なら見送り、それ以外は判定保留とする。合計上限は4,400局で、判定は候補ごとに記録する。
+
+`corner_control` の31〜45手を100から80にした候補は、screen で57.5%、独立確認で55勝8分37敗の
+59.0%（層別ペア95%区間53.0〜65.5%、標準58.0%、XOT 60.0%）となり、採用比較の条件を満たした。
+この候補を現行既定値へ採用し、変更範囲を phases 7〜9 の当該係数だけに限定する。
+確認成績は0074で固定した割当と探索設定に対する測定結果であり、再測定や他係数との組み合わせを
+意味しない。
 
 既定の出力先は `.local/reversi-ai-runs/0074-strategic-parameter-tuning/`。
 `--output` で変更できる。同じ出力先で再起動すると入力と保存棋譜を照合し、未保存局から続ける。

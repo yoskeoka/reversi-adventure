@@ -188,8 +188,10 @@ pub struct StrategicProfile {
 
 impl StrategicProfile {
     pub(super) fn default_profile() -> Self {
-        Self::from_json(include_str!("../../../../models/strategic/default-v2.json"))
-            .expect("bundled default Strategic profile must be valid")
+        Self::from_json(include_str!(
+            "../../../../models/strategic/default-0074-v2.json"
+        ))
+        .expect("bundled default Strategic profile must be valid")
     }
 
     /// Whether this profile has five-move phases and extended features.
@@ -414,6 +416,9 @@ pub(super) mod tests {
         include_str!("../../../../models/strategic/baseline-v2.json");
 
     pub(in crate::eval) const DEFAULT_PHASE_JSON: &str =
+        include_str!("../../../../models/strategic/default-0074-v2.json");
+
+    pub(in crate::eval) const PREVIOUS_DEFAULT_PHASE_JSON: &str =
         include_str!("../../../../models/strategic/default-v2.json");
 
     pub(in crate::eval) fn baseline_document() -> Value {
