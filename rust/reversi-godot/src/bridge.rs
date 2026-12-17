@@ -322,13 +322,13 @@ impl ReversiGame {
                 explanation.best_move.col as i32,
             ),
         );
-        dict.set("pv", pv_arr);
+        dict.set("pv", &pv_arr.to_variant());
         dict.set("score", explanation.score);
         dict.set(
             "primary_reason",
-            GString::from(explanation.primary_reason.as_str()),
+            &GString::from(explanation.primary_reason.as_str()).to_variant(),
         );
-        dict.set("factors", factors);
+        dict.set("factors", &factors.to_variant());
         dict
     }
 }
