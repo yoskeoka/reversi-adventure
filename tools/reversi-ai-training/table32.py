@@ -22,8 +22,8 @@ from progress_time import format_elapsed
 import training
 
 
-def source_hashes():
-    root = Path(__file__).resolve().parents[2]
+def source_hashes(checkout=None):
+    root = Path(__file__).resolve().parents[2] if checkout is None else Path(checkout)
     paths = list((root / "tools/reversi-ai-training").glob("*.py"))
     paths += list((root / "rust/reversi-ai").rglob("*.rs"))
     paths += [root / "rust/reversi-ai/data/table32-catalog.json", root / "Cargo.lock",
@@ -141,6 +141,10 @@ def settings(args):
                and (value["decision_timeout_seconds"] is not None) == bounded
                and (not bounded or value["decision_timeout_seconds"] * 1000 > value["time_limit_ms"]),
                "search limits must all be zero or all positive with timeout exceeding search time")
+    grouping = getattr(args, "phase_grouping", None)
+    if grouping is not None:
+        st.require(grouping == model.FIVE_PLY, "unknown table32 phase grouping")
+        value["phase_grouping"] = grouping
     if getattr(args, "data_0058", False):
         return table32_data.settings(args, value)
     st.require(not getattr(args, "exclude_exposure_keys", None) and
@@ -175,6 +179,20 @@ def settings(args):
     return value
 
 
+def configured_phase_groups(config):
+    phases = config.get("target_phases", list(range(model.PHASE_COUNT)))
+    grouping = config.get("phase_grouping")
+    if grouping is None:
+        return [[phase] for phase in phases]
+    groups = model.phase_groups(phases[0], phases[-1], grouping)
+    st.require([phase for group in groups for phase in group] == phases, "non-contiguous grouped phases")
+    return groups
+
+
+def phase_group_fields(config):
+    return {"phase_groups": configured_phase_groups(config)} if "phase_grouping" in config else {}
+
+
 def prepare(args):
     import table32_players as players
 
@@ -199,7 +217,7 @@ def prepare(args):
     st.require(baseline["sha256"] == st.BASELINE_SHA, "adopted S0 changed")
     if "data_0058" in config:
         return table32_data.prepare(root, args, config, baseline, candidate, candidate_commit,
-                                    producer, seed, source_hashes())
+                                    producer, seed, source_hashes(), phase_group_fields=phase_group_fields(config))
     st.require(all(getattr(args, name) is not None for name in ("source_manifest",
         "source_comparison_root", "source_evaluation_root", "oracle_runtime_receipt")),
         "0054/0056 prepare requires historical roots and an Oracle runtime receipt")
@@ -232,6 +250,7 @@ def prepare(args):
                 "oracle_profile": players.oracle.profile_metadata(players.full_solve_profile()),
                 "historical": originals, "snapshot_digest": st.digest(snapshot),
                 "settings": config, "limits": limits, "generation_plan": specs,
+                **phase_group_fields(config),
                 "input_kind": "production", "acceptance_reservation": "not-yet-selected",
                 "production_authorized": False}
     import_root = getattr(args, "import_games_from", None)
@@ -255,16 +274,19 @@ def prepare(args):
     return manifest
 
 
-def load(root, *, verify_originals=True):
+def load(root, *, verify_originals=True, _expected_sources=None):
     root = Path(root)
     manifest = st.read(root / "manifest.json")
     candidate_source_commit(manifest.get("candidate_source_commit"))
     st.require(manifest["version"] == st.VERSION and manifest["score_contract"] == training.SCORE_CONTRACT
                and type(manifest["seed"]) is int and 0<=manifest["seed"]<2**64
                and manifest["catalog_digest"] == model.CATALOG_DIGEST
-               and manifest["sources"] == source_hashes(), "table32 producer/feature/seed identity changed; use a new root")
+               and manifest["sources"] == (source_hashes() if _expected_sources is None else _expected_sources),
+               "table32 producer/feature/seed identity changed; use a new root")
     st.require(st.read(root / "prepare.receipt.json") == st.seal({"manifest_digest": st.digest(manifest),
                "snapshot_digest": manifest["snapshot_digest"]}), "prepare receipt differs")
+    st.require(manifest.get("phase_groups") == phase_group_fields(manifest["settings"]).get("phase_groups"),
+               "table32 phase group membership differs")
     if "data_0058" in manifest["settings"]:
         return manifest, table32_data.load(root, manifest)
     for name in ("baseline", "candidate_executable", "oracle_runtime_receipt"):
@@ -308,7 +330,7 @@ class Driver:
         self.at_end = False
         self.resume_from = resume_from
 
-    def unit(self, phase, name, produce, validate, n=1, total=1):
+    def unit(self, phase, name, produce, validate, n=1, total=1, *, completed=None):
         self.journal.progress(phase, name, max(0, n-1), total,
                               "running" if n == 1 or self.journal.phase != phase else "saved")
         if self.attempt and self.journal.report_progress is None:
@@ -336,7 +358,7 @@ class Driver:
                 child_before=resource.getrusage(resource.RUSAGE_CHILDREN)
             value = produce()
             validate(value)
-            self.journal.save(phase, name, value, n, total)
+            self.journal.save(phase, name, value, completed(value) if completed else n, total)
             if self.attempt:
                 own=resource.getrusage(resource.RUSAGE_SELF)
                 children=resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -454,8 +476,20 @@ def match_game(index, opening, choose, config=None):
             "points": 1 if score > 0 else .5 if score == 0 else 0}
 
 
-def learn_phases(driver, folder):
-    """Replay/train every phase before export, retaining only one float phase.
+def learning_rows(folder, split, phases):
+    return [row for phase in phases for row in extraction.phase_rows(folder, split, phase)]
+
+
+def learning_checkpoint(driver, grouped, stage, name, calculate, n=1, total=1, *, completed=None):
+    if grouped and driver.execute:
+        # The manifest and extraction receipts pin inputs and membership. Resume
+        # reads the chained checkpoints; offline replay recalculates the arithmetic.
+        return driver.unit(stage, name, calculate, lambda _: None, n, total, completed=completed)
+    return driver.computed(stage, name, calculate(), n, total)
+
+
+def learn_phases(driver, folder, group_inputs=()):
+    """Learn each group before export, retaining one float state at a time.
 
     Final state files are materializations of the verified receipt chain, not
     independent authority.  Export wall slices charge only newly executed
@@ -463,21 +497,38 @@ def learn_phases(driver, folder):
     """
     m, config = driver.m, driver.m["settings"]
     states = driver.root / "trained-phases"
-    selected = config.get("target_phases", list(range(60)))
-    for phase in selected:
+    grouped = "phase_grouping" in config
+    groups = configured_phase_groups(config)
+    if grouped:
+        st.require([record["phases"] for record in group_inputs] == groups, "grouped extraction membership differs")
+    for phases in groups:
+        phase = phases[0]
         if phase == 0 and "opening_coverage" in config:
             driver.computed("phase-training", "p00-fixed-zero", {"phase": 0, "source": "fixed-zero", "trained": False})
             continue
-        train = extraction.phase_rows(folder, "train", phase)
-        validation = extraction.phase_rows(folder, "validation", phase)
-        state = optimizer.initial_state(train, validation, phase=phase, max_steps=config["max_steps"])
-        state = driver.computed("phase-training", f"p{phase:02}-initial", state)
+        train = learning_rows(folder, "train", phases)
+        validation = learning_rows(folder, "validation", phases)
+        state = learning_checkpoint(driver, grouped, "phase-training", f"p{phase:02}-initial",
+            lambda: optimizer.initial_state(train, validation, phase=phase, max_steps=config["max_steps"]),
+            0 if grouped else 1, config["max_steps"] if grouped else 1)
         while not state["complete"]:
-            following = optimizer.train_step(state, train, validation)
-            updated = following["step"] > state["step"]
-            name = f"p{phase:02}-s{following['step']:04}" if updated else f"p{phase:02}-validation-stop"
-            state = driver.computed("phase-training", name, following,
-                                    following["step"], config["max_steps"])
+            # Early stopping is deterministic from the saved state and rows.
+            # Use a step ordinal in grouped receipts so resume can fetch the
+            # checkpoint before calculating the next Adam update.
+            if grouped:
+                ordinal = state["step"] + 1
+                state = learning_checkpoint(driver, True, "phase-training", f"p{phase:02}-s{ordinal:04}",
+                    lambda: optimizer.train_step(state, train, validation), ordinal, config["max_steps"],
+                    completed=lambda saved: saved["step"])
+            else:
+                following = optimizer.train_step(state, train, validation)
+                updated = following["step"] > state["step"]
+                name = f"p{phase:02}-s{following['step']:04}" if updated else f"p{phase:02}-validation-stop"
+                state = driver.computed("phase-training", name, following,
+                                        following["step"], config["max_steps"])
+        if grouped and driver.execute:
+            driver.journal.progress("phase-training", f"p{phase:02}-{state['stop_reason']}",
+                                    state["step"], config["max_steps"], "complete")
         path = states / f"p{phase:02}.json"
         if driver.execute:
             st.atomic(path, state, once=True)
@@ -485,32 +536,39 @@ def learn_phases(driver, folder):
             if not path.is_file():
                 raise MissingUnit("phase-training", f"p{phase:02}-final-state")
             st.require(st.read(path) == state, f"final trained phase materialization differs: {phase}")
+        del state, train, validation
     phase_weights, phase_diagnostics = {}, []
-    for phase in selected:
+    for phases in groups:
+        phase = phases[0]
         if phase == 0 and "opening_coverage" in config:
             fixed = {"phase": 0, "source": "fixed-zero", "trained": False, "weights": {}}
             driver.computed("export", "p00-fixed-zero", fixed)
             phase_weights["0"] = {}
             phase_diagnostics.append(fixed)
             continue
-        train = extraction.phase_rows(folder, "train", phase)
-        validation = extraction.phase_rows(folder, "validation", phase)
+        train = learning_rows(folder, "train", phases)
+        validation = learning_rows(folder, "validation", phases)
         state = st.read(states / f"p{phase:02}.json")
-        exported = optimizer.initial_export(state, train, seed=inputs.seed_stream(m["seed"], "export", phase),
-                                             max_proposals=config["max_proposals"])
-        exported = driver.computed("export", f"p{phase:02}-initial", exported)
+        exported = learning_checkpoint(driver, grouped, "export", f"p{phase:02}-initial",
+            lambda: optimizer.initial_export(state, train, seed=inputs.seed_stream(m["seed"], "export", phase),
+                                             max_proposals=config["max_proposals"]),
+            0 if grouped else 1, config["max_proposals"] if grouped else 1)
         slice_started = None
         while not exported["complete"]:
             proposal_started = time.monotonic() if driver.execute else None
-            exported = driver.computed("export", f"p{phase:02}-t{exported['tries']+1:04}",
-                       optimizer.export_step(exported, train), exported["tries"]+1, config["max_proposals"])
+            ordinal = exported["tries"] + 1
+            exported = learning_checkpoint(driver, grouped, "export", f"p{phase:02}-t{ordinal:04}",
+                       lambda: optimizer.export_step(exported, train), ordinal, config["max_proposals"])
             if driver.execute and driver.at_end:
                 if slice_started is None:
                     slice_started = proposal_started
                 if time.monotonic()-slice_started >= 60 and not exported["complete"]:
                     return phase_weights, phase_diagnostics, phase
+        if grouped and driver.execute:
+            driver.journal.progress("export", f"p{phase:02}-complete",
+                                    exported["tries"], config["max_proposals"], "complete")
         weights = optimizer.exported_weights(exported)
-        phase_weights[str(phase)] = weights
+        phase_weights.update({str(member): weights for member in phases})
         floats = dict(zip(state["indices"], state["weights"]))
         occurrence, capped_occurrence = {}, {}
         for count, capped in zip(state["counts"], state["capped_counts"]):
@@ -540,6 +598,23 @@ def learn_phases(driver, folder):
             "train_precision": phase_precision_metrics(train, floats, weights),
             "validation_precision": phase_precision_metrics(validation, floats, weights),
             "validation_status": state["validation_status"]})
+        if grouped:
+            metrics = {}
+            test = learning_rows(folder, "test", phases)
+            for member in phases:
+                metrics[str(member)] = {
+                    split: optimizer.loss(extraction.phase_rows(folder, split, member), weights, integer=True)
+                    for split in table32_data.SPLITS}
+            phase_diagnostics[-1].update({
+                "phases": phases,
+                "integer_test": optimizer.loss(test, weights, integer=True),
+                "phase_metrics": metrics,
+                "optimizer_steps": state["step"],
+                "optimizer_stop_reason": state["stop_reason"],
+                "export_proposals": exported["tries"],
+            })
+            del test
+        del state, exported, floats, train, validation
     return phase_weights, phase_diagnostics, None
 
 
@@ -715,6 +790,7 @@ def cycle(driver, snapshot, *, extend=False):
             fixed_rows=table32_data.fixed_rows(m) if policy is not None else (),
             coverage_minima=policy["minimum_rows"] if policy is not None else None,
             reserved_keys=snapshot.get("reserved_keys", ()),
+            **phase_group_fields(config),
             **scale_extraction_options(folder))
     folder = root / "extracted"
     def validate_extraction(saved):
@@ -728,7 +804,7 @@ def cycle(driver, snapshot, *, extend=False):
     if extracted["status"] != "ready":
         return final_report(m, driver, extracted["status"], {"coverage": extracted,
             **({"opening_coverage": coverage_plan["coverage"]} if coverage_plan is not None else {})})
-    phase_weights, phase_diagnostics, paused = learn_phases(driver, folder)
+    phase_weights, phase_diagnostics, paused = learn_phases(driver, folder, extracted.get("phase_groups", ()))
     if paused is not None:
         return final_report(m, driver, "export-paused", {"resume_phase": "export", "phase": paused})
     artifact_factory = model.make_partial_artifact if partial else model.make_artifact
@@ -988,14 +1064,18 @@ def run(args):
                    and not (root/"report.json").exists(),
                    "--extend-to-200 requires a completed20-game screen of at least10 points")
     partial = "target_phases" in manifest["settings"]
-    phase_count = len(manifest["settings"]["target_phases"]) if partial else 60
+    config = manifest["settings"]
+    groups = configured_phase_groups(config)
+    group_count = len(groups)
+    if "phase_grouping" in config and "opening_coverage" in config and groups[0] == [0]:
+        group_count -= 1
     game_budget_unit = ("planned-opening-attempt-limit" if "opening_coverage" in manifest["settings"]
                         else "planned-games")
     for unit,total in ((game_budget_unit,manifest["limits"]["games"]),
                        ("planned-early-labels",0 if partial else manifest["limits"]["early_labels"]),
                        ("planned-preflight-decisions",0 if partial else 12),("planned-oracle-queries",0 if partial else 24),
-                       ("planned-training-steps",phase_count*config_value(manifest,"max_steps")),
-                       ("planned-export-proposals",phase_count*config_value(manifest,"max_proposals")),
+                       ("planned-training-steps",group_count*config_value(manifest,"max_steps")),
+                       ("planned-export-proposals",group_count*config_value(manifest,"max_proposals")),
                        ("planned-matches",0 if manifest["settings"].get("training_only", False) else 200 if args.extend_to_200 else 20)):
         print(f"table32 phase=input-verification unit={unit} completed=0 total={total} "
               f"elapsed_seconds=0.000 status=planned elapsed={format_elapsed(0.0)}",
@@ -1025,6 +1105,7 @@ def main(argv):
                  "candidate-executable","oracle-runtime-receipt"):
         prep.add_argument("--"+name,type=Path,required=name in ("run-root", "candidate-executable"))
     prep.add_argument("--candidate-source-commit", required=True)
+    prep.add_argument("--phase-grouping", choices=(model.FIVE_PLY,))
     prep.add_argument("--phase-start", type=int)
     prep.add_argument("--phase-end", type=int)
     prep.add_argument("--generation-prefix", type=int)

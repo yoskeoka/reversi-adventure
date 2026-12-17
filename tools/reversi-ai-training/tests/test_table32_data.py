@@ -94,13 +94,17 @@ class DataPolicyTests(unittest.TestCase):
              mock.patch.object(table32, "clean_commit", return_value="d" * 40):
             self.assertEqual(start_table32.main(["prepare", *common, "--data-0058",
                 "--candidate-executable", str(candidate), "--candidate-source-commit", "e" * 40,
-                "--phase-start", "0", "--phase-end", "0", "--fixed-opening-corpus", str(labels.corpus_root),
+                "--phase-start", "0", "--phase-end", "0", "--phase-grouping", "five-ply-v1",
+                "--fixed-opening-corpus", str(labels.corpus_root),
                 "--fixed-opening-labels", str(labels.label_root), "--max-steps", "1", "--max-proposals", "1"]), 0)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
              mock.patch.object(table32, "clean_commit", side_effect=AssertionError("HEAD checked on resume")), \
              mock.patch("subprocess.Popen", side_effect=AssertionError("unexpected engine search")):
             self.assertEqual(start_table32.main(["resume", *common, "--attempt-wall-seconds", "30"]), 0)
             self.assertEqual(start_table32.main(["verify", *common]), 0)
+        self.assertEqual(st.read(run_root / "manifest.json")["phase_groups"], [[0]])
+        report = st.read(run_root / "report.json")
+        self.assertEqual(report["phases"][0]["phase_metrics"]["0"]["validation"]["mse"], None)
         rows = extract.phase_rows(run_root / "extracted", "train", 0)
         self.assertEqual([(row["side"], row["target"], row["source_kind"]) for row in rows],
                          [("B", 3, data.FIXED_SOURCE)])
@@ -124,6 +128,62 @@ class DataPolicyTests(unittest.TestCase):
         self.assertEqual(result["unique_phase_rows"]["train"]["10"], 2)
         self.assertEqual(result["phase_rows"]["train"]["10"], 1)
         self.assertEqual([entry["split"] for entry in result["coverage_shortages"]], ["validation", "test"])
+
+    def test_group_coverage_counts_adopted_games_and_canonical_starts_per_split(self):
+        def opening(phase, stream_seed):
+            return inputs.random_prefix({"prefix_length": phase, "stream_seed": stream_seed})
+
+        first = opening(10, 8)
+        symmetric = {**first, "board": training.board_key(first["board"], 1)}
+        self.assertEqual(inputs.position_key(first["board"], first["side"]),
+                         inputs.position_key(symmetric["board"], symmetric["side"]))
+        positions = [opening(phase, phase + 100) for phase in range(10, 16)]
+        validation = opening(11, 400)
+        extra_train = opening(12, 700)
+        self.assertEqual(len({inputs.position_key(p["board"], p["side"])
+                              for p in [*positions, validation, extra_train]}), 8)
+        specs = [inputs.shard_plan({"prefix_lengths": [10], "split": split,
+                                    "seed_start": seed, "seed_end": seed + 1})[0]
+                 for split, seed in (("train", 1), ("train", 2), ("validation", 1))]
+        games = [{"spec": spec, "opening": start, "decisions": rows, "final_score_black": 4}
+                 for spec, start, rows in zip(specs, (first, symmetric, first),
+                     (positions, [extra_train], [validation]))]
+        groups = [list(range(10, 15)), [15]]
+        with tempfile.TemporaryDirectory() as temporary:
+            def report(game_count):
+                return extract.build(games[:game_count], [], specs[:game_count], temporary,
+                                     early_limit=0, target_phases=list(range(10, 16)),
+                                     trusted_import_count=game_count,
+                                     scale_minima={"11": {"train": {"rows": 2, "games": 2}}},
+                                     phase_groups=groups)
+
+            one = report(1)["phase_groups"][0]["splits"]["train"]
+            self.assertEqual((one["rows"], one["games"], one["starts"]), (5, 1, 1))
+            result = report(3)
+        self.assertEqual(result["status"], "input-coverage-unavailable")
+        self.assertEqual(result["coverage_shortages"], [
+            {"phase": 11, "split": "train", "minimum_rows": 2,
+             "minimum_games": 2, "adopted": 1, "adopted_games": 1}])
+        phase_coverage = result["scale_coverage"]["11"]["train"]
+        self.assertEqual(phase_coverage["prefixes"]["10"]["adopted_games"], 1)
+        self.assertNotIn("address_occurrence_histogram", phase_coverage)
+        first_group, second_group = result["phase_groups"]
+        self.assertEqual([group["phases"] for group in (first_group, second_group)], groups)
+        for group, split, expected in (
+            (first_group, "train", (6, 2, 1)),
+            (first_group, "validation", (1, 1, 1)),
+            (first_group, "test", (0, 0, 0)),
+            (second_group, "train", (1, 1, 1)),
+            (second_group, "validation", (0, 0, 0)),
+        ):
+            with self.subTest(phases=group["phases"], split=split):
+                summary = group["splits"][split]
+                self.assertEqual(tuple(summary[key] for key in ("rows", "games", "starts")), expected)
+                self.assertEqual([entry["phase"] for entry in summary["inputs"]], group["phases"])
+                for entry in summary["inputs"]:
+                    self.assertEqual(entry["sha256"], result["outputs"][entry["path"]])
+                self.assertEqual(summary["input_digest"], st.digest(summary["inputs"]))
+        self.assertNotEqual(one["input_digest"], first_group["splits"]["train"]["input_digest"])
 
     def test_scale_coverage_reports_only_retained_unique_rows_and_growth(self):
         train = inputs.shard_plan({"prefix_lengths": [10], "split": "train",

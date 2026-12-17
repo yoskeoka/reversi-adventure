@@ -1101,11 +1101,16 @@ producer/build commitの一致を要求しない。保存済み0054/0056は元ru
 
 ## 0060 段階的な局面拡張
 
-最初は phase 10 に絞って、教師付きゲームの所要時間、supervisor が保存する
-`attempts/*/resources.json` の RSS、各 split の unique 局面純増を測る。
-次の例は train の累積下限を phase あたり 64 → 256 → 1,024、validation と
-test を各32とする。これは計測用の設定例。1局面につき別の採用局を求めるため
-局数下限にも同じ値を設定する。予算を変更するときは新しい root で準備する。
+新しい scale run は10–59を10–14、15–19、…、55–59の10区間で学習する。
+同一区間の整数表を各phaseへ書き出す。0–9は検証済みの0058ラベルから手ごとに学習する。
+例えば初回の時間・RSS計測に14–16を指定すると、14と15–16を別々に学習する。
+各phaseの局面・局数下限はそのまま適用する。
+
+以下は10–59の設定例。trainの累積下限はphaseごとに64 → 256 → 1,024、
+validationとtestは各32とする。全60枠を学習するには、設定生成前に
+`TABLE32_PHASE_START=0` と、検証済みの固定コーパス・ラベルrootの絶対パスを
+`TABLE32_FIXED_CORPUS`、`TABLE32_FIXED_LABELS` に設定する。
+資源予算は例示値。最初の区間を試す場合は `TABLE32_PHASE_END=14` を指定する。
 
 ```bash
 # PR が main に入った後、最新 main のクリーンな checkout で実行する。
@@ -1114,10 +1119,14 @@ scale_root="$(mktemp -d /tmp/table32-scale.XXXXXXXX)/run"
 scale_config="${scale_root%/run}/settings.json"
 python3 - "$scale_config" "$(realpath target/release/reversi-ai-cli)" "$(git rev-parse HEAD)" <<'PY'
 import json
+import os
 import sys
 from pathlib import Path
 
 path, executable, commit = sys.argv[1:]
+start = int(os.environ.get("TABLE32_PHASE_START", "10"))
+end = int(os.environ.get("TABLE32_PHASE_END", "59"))
+prefixes = [prefix for prefix in (10, 24, 40) if prefix <= end]
 rounds = []
 seed = 600000
 for train_rows in (64, 256, 1024):
@@ -1125,19 +1134,27 @@ for train_rows in (64, 256, 1024):
     shards = []
     for split, batches in (("train", 2 * train_rows // 32), ("validation", 4), ("test", 4)):
         for _ in range(batches):
-            shards.append({"split": split, "prefix_lengths": [10],
+            shards.append({"split": split, "prefix_lengths": prefixes,
                            "seed_start": seed, "seed_end": seed + 32})
             seed += 32
     rounds.append({"minimum_rows": minimum, "minimum_games": minimum, "shards": shards})
-Path(path).write_text(json.dumps({
+planned_games = sum(len(shard["prefix_lengths"]) * (shard["seed_end"] - shard["seed_start"])
+                    for round_config in rounds for shard in round_config["shards"])
+config = {
     "candidate_executable": executable, "candidate_source_commit": commit,
-    "phase_start": 10, "phase_end": 10, "rounds": rounds, "no_growth_shards": 3,
-    "budgets": {"games": 512, "wall_seconds": 3600,
+    "phase_start": start, "phase_end": end, "rounds": rounds, "no_growth_shards": 3,
+    "budgets": {"games": planned_games, "wall_seconds": 3600,
                 "producer_rss_kib": 262144, "child_rss_kib": 1572864},
-}, indent=2) + "\n")
+}
+if start < 10:
+    config["fixed_opening_corpus"] = os.environ["TABLE32_FIXED_CORPUS"]
+    config["fixed_opening_labels"] = os.environ["TABLE32_FIXED_LABELS"]
+Path(path).write_text(json.dumps(config, indent=2) + "\n")
 PY
 python3 tools/reversi-ai-training/table32_scale.py prepare --run-root "$scale_root" --config "$scale_config"
 python3 tools/reversi-ai-training/table32_scale.py run --run-root "$scale_root"
+# 中断から続ける場合に実行する。
+# python3 tools/reversi-ai-training/table32_scale.py resume --run-root "$scale_root"
 python3 tools/reversi-ai-training/table32_scale.py verify --run-root "$scale_root"
 ```
 
@@ -1145,6 +1162,13 @@ python3 tools/reversi-ai-training/table32_scale.py verify --run-root "$scale_roo
 同じ予算で中断から再開するには同じ root で `resume --run-root "$scale_root"` を使う。
 追加予算、phase 範囲、split 下限を変更する場合は新しい設定と root を作る。
 `reuse_shards` に、再利用する完了済み `round-NNN/shard-NNN` の絶対パスを指定する。
+記録時とソースが異なる場合は、記録の `producer_commit` のcheckoutを別に用意し、
+`reuse_shard_checkouts` にshardの絶対パスからそのcheckoutの絶対パスへの対応を追加する。
+例として `"reuse_shard_checkouts": {"/runs/old/round-001/shard-001": "/src/old-producer"}`
+を設定する。再利用時は `candidate_executable` に元の教師バイナリとSHA-256が同じ
+ファイル、`candidate_source_commit` に元の記録のコミットを指定する。
+prepareとoffline verifyは元のソースdigest、教師のバイナリ・モデル・設定、
+完了済みの生成履歴を照合するため、再開と検証に必要な元のファイルを保持する。
 その時点までに公開した比較の `match-exposure-keys-20.jsonl` または
 `match-exposure-keys-200.jsonl` を `exclude_exposure_keys` に入れる。
 0018 の予約がある場合は `reserved_opening_keys` に予約 JSONL の絶対パスを指定する。
@@ -1161,6 +1185,27 @@ python3 tools/reversi-ai-training/table32_scale.py verify --run-root "$scale_roo
 使うときは新しい root を用意する。選択済みのラベルだけが学習に入る。全件を train に
 使う phase では独立 validation/test を欠測とする。0058 の採点を続けながら
 10–59 の段階を進める場合は、上記の例のように固定ラベル入力を省略する。
+
+単体の学習でも `start_table32.py prepare --phase-grouping five-ply-v1` を既存の
+prepare引数に追加して同じ方式を選べる。方式を省略した単体コマンドは手ごとに学習する。
+
+区間ごとの採用行数、異なる生成ゲーム数、D4で正規化した異なる開始局面数をsplitごとに
+確認する。行数だけ多い区間では、同じゲームの連続局面や似た開始局面の比重を
+phase・prefix別の内訳と一緒に確認する。validationの欠測はnullとして読む。
+例えば公開済みの scale 報告と各段階の学習報告を次のように確認する。
+
+```bash
+jq '.rounds[] | {round, groups: [.coverage.phase_groups[] |
+    {phases, splits: (.splits | map_values({rows, games, starts}))}]}' "$scale_root/report.json"
+jq -r '.rounds[].training_report.path' "$scale_root/report.json" |
+while IFS= read -r child_report; do
+    jq '.phases[] | {phases, integer_train, integer_validation, integer_test, phase_metrics}' "$child_report"
+done
+```
+
+進捗の学習と整数化の区間先頭、更新・提案の完了数、`elapsed` で時間を確認する。
+試行ごとの `attempts/*/resources.json` の `peaks` でproducerと子プロセスの
+ピークRSSを確認する。全教師行の抽出と走査にかかる時間とRSSも含めて測る。
 
 ### 0060 の候補を個別に診断する
 

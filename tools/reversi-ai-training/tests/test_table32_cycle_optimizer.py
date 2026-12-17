@@ -27,7 +27,8 @@ def fixture_rows(folder):
     for phase in range(60):
         row = {"features": [model.OFFSETS[16] + 2] * 65, "target": 1}
         (folder / f"train-{phase:02}.jsonl").write_bytes(st.blob(row))
-        (folder / f"validation-{phase:02}.jsonl").write_bytes(b"")
+        for split in ("validation", "test"):
+            (folder / f"{split}-{phase:02}.jsonl").write_bytes(b"")
 
 
 def complete(driver, folder):
@@ -146,6 +147,64 @@ class Table32CycleOptimizerTests(unittest.TestCase):
         self.assertIsNotNone(resumed[0])
         self.assertEqual(model.digest(continuous[0]), model.digest(resumed[0]))
         self.assertEqual(st.digest(continuous[1]), st.digest(resumed[1]))
+
+    def grouped_manifest(self, start, end):
+        manifest = fixture_manifest()
+        manifest["settings"].update(target_phases=list(range(start, end + 1)),
+                                    phase_grouping=model.FIVE_PLY)
+        return manifest
+
+    def grouped_learn(self, driver):
+        groups = table32.configured_phase_groups(driver.m["settings"])
+        result = table32.learn_phases(driver, self.folder, [{"phases": group} for group in groups])
+        if result[2] is None:
+            driver.finish()
+        return result
+
+    def test_ten_shared_tables_cover_fifty_slots(self):
+        manifest = self.grouped_manifest(10, 59)
+        for phase in range(10, 60):
+            row = {"features": [model.OFFSETS[16] + phase], "target": phase}
+            (self.folder / f"train-{phase:02}.jsonl").write_bytes(st.blob(row))
+        driver = self.driver("grouped", manifest=manifest)
+        with patch.object(table32.optimizer, "initial_state", wraps=table32.optimizer.initial_state) as initial, \
+             patch.object(table32.optimizer, "initial_export", wraps=table32.optimizer.initial_export) as export:
+            weights, diagnostics, _ = self.grouped_learn(driver)
+        self.assertEqual(initial.call_count, 10)
+        self.assertEqual(export.call_count, 10)
+        self.assertEqual(set(weights), {str(phase) for phase in range(10, 60)})
+        for group in diagnostics:
+            phases = group["phases"]
+            self.assertEqual(group["integer_train"]["count"], 5)
+            self.assertEqual(group["integer_validation"]["mse"], None)
+            self.assertEqual(set(group["counts"]), {str(model.OFFSETS[16] + p) for p in phases})
+            for phase in phases:
+                self.assertEqual(weights[str(phase)], weights[str(phases[0])])
+                self.assertEqual(group["phase_metrics"][str(phase)]["train"]["count"], 1)
+        replay = self.grouped_learn(self.driver("grouped", manifest=manifest, execute=False))
+        self.assertEqual(replay[:2], (weights, diagnostics))
+        full, report, _ = self.grouped_learn(self.driver("full", manifest=self.grouped_manifest(0, 59)))
+        self.assertEqual(set(full), {str(phase) for phase in range(60)})
+        self.assertEqual(len(report), 20)
+        self.assertTrue(full["0"])
+
+    def test_resume_shared_group_during_integer_export(self):
+        manifest = self.grouped_manifest(13, 16)
+        continuous = self.grouped_learn(self.driver("continuous-group", manifest=manifest))
+
+        class InterruptExport(table32.Driver):
+            def unit(self, stage, name, *args, **kwargs):
+                value = super().unit(stage, name, *args, **kwargs)
+                if name == "p13-t0001":
+                    raise InterruptedFixture()
+                return value
+
+        with self.assertRaises(InterruptedFixture):
+            self.grouped_learn(self.driver("resume-group", manifest=manifest, cls=InterruptExport))
+        with patch.object(table32.optimizer, "train_step", side_effect=AssertionError("retrained")):
+            resumed = self.grouped_learn(self.driver("resume-group", manifest=manifest))
+        self.assertEqual(resumed, continuous)
+        self.assertEqual([group["phases"] for group in resumed[1]], [[13, 14], [15, 16]])
 
     def test_materialized_state_is_checked_against_reconstructed_arithmetic(self):
         driver = self.driver("tampered")

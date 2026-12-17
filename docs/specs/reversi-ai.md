@@ -2609,6 +2609,10 @@ feature/scale/phase/score/provenance/digestを検証して失敗時fallbackし�
 artifact identityをTT contextに含め、旧trainedとcacheを共有しない。
 既存format2を新形式として読み替えたり、既存artifactを上書きしない。
 
+単体の `prepare --phase-grouping five-ply-v1` は0060節の区間学習を選択する。
+単体で省略した場合は手ごとの学習を使用し、未知の方式は拒否する。整数表は
+対象の各phaseに保存し、実行時は既存どおり手数で枠を参照する。
+
 ### 2. 凍結入力とteacher policyの実行可能性
 
 原本0051/0019/0052/0053はread-only。保存済み完了report/receiptと必要なsnapshotを信頼して読み、
@@ -2900,6 +2904,9 @@ canonical board-and-sideを照合し、同じ局面をtrainから除外する。
 全局面を選んだphaseのvalidation/testは独立データがないため欠測とする。
 0018が未選定の場合は公開コーパスと実際の露出の双方を後続の独立opening選定で照合する。
 
+区間学習でも固定序盤は各phaseで個別に学習する。固定ゼロのphase 0は従来の
+`opening_coverage` に限り、固定ラベルで学習するphase 0には適用しない。
+
 ### 局数と独立性
 
 10–59の新規0058 runはprefixごとにtrain、validation、testの局数を固定する。
@@ -2933,8 +2940,27 @@ prefix・split・seed 範囲を固定し、検証済みの完了単位を後続�
 固定ラベルの部分集合は決定的な順位による累積選択とし、列挙数・予約除外後
 上限と、train 全件使用時の独立 split の欠測を報告する。
 
+新規 scale run は `five-ply-v1` を使用する。phase は着手済み手数で、パスでは進まない。
+0–9 は個別、10–59 は 10–14、15–19、…、55–59 の固定区間とし、指定範囲との
+共通部分だけを学習して出力する。各splitの抽出行をphase昇順、phase内は既存順で
+一度ずつ使用し、trainの頻度と反転を共有して区間ごとにAdamと整数化を行う。
+停止判定には区間のvalidationを使う。同じ整数表を対象の全枠に保存する。
+手ごとの入力下限は維持し、指定範囲外や不足phaseを他の行で埋めない。
+方式の記録がない旧runは従来の設定とソース照合を使用する。検証済み生成shardは
+再利用できる。旧ソースで作成したshardは `reuse_shard_checkouts` で照合用の
+checkoutを指定し、記録済みの全ソースdigestと従来どおりのバイナリ・教師条件を照合する。
+新方式の最適化は新規状態から開始する。
+
+親子manifestと検証記録には方式、所属phase、入力順とdigestを残す。区間・splitごとに
+採用行数、shard込みの異なる採用ゲーム数、生成開始盤面と手番のD4正規化による種類数を
+報告する。局面数は独立標本数を表さない。trainのパラメータ頻度は区間単位、損失
+(MAE/MSE) と件数は区間とphaseの両方で報告し、空splitの損失はnullとする。
+checkpointと進捗のphaseは対象の先頭を使用する。完了済み区間を保存し、途中の整数化も
+再開する。offline検証では所属・入力・集計・出力各枠を再計算して照合する。
+
 各段階は phase/split ごとに、累積と前段階からの純増 unique 局面、採用局、
-到達数、重複・予約除外、prefix 別内訳、train の観測アドレスと頻度を保存する。
+到達数、重複・予約除外、prefix 別内訳を保存する。旧方式では train の観測アドレスと
+頻度も phase ごとに保存する。
 局面・局数の下限が不足している間は不足 split に設定済みの追加生成枠を使う。
 局数・時間・RSS 上限、連続 shard の純増なし、利用可能な shard の枯渇を
 停止結果に記録する。設定の変更は別の manifest とし、既存の証跡を保持する。

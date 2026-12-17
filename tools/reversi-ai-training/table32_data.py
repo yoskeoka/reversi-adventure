@@ -126,7 +126,7 @@ def verify_fixed(fixed):
                "fixed opening selected counts differ")
 
 
-def prepare(root, args, config, baseline, candidate, candidate_commit, producer, seed, sources):
+def prepare(root, args, config, baseline, candidate, candidate_commit, producer, seed, sources, *, phase_group_fields=None):
     pins, snapshot = input_keys(args)
     config = {**config, "data_0058": {**config["data_0058"], "reserved_keys": snapshot["reserved_keys"]}}
     fixed = None
@@ -171,6 +171,7 @@ def prepare(root, args, config, baseline, candidate, candidate_commit, producer,
                 "candidate_executable": candidate, "candidate_source_commit": candidate_commit,
                 "historical": {"policy": "0058-explicit-exposure-v1", "files": pins},
                 "fixed_openings": fixed, "settings": config, "limits": limits,
+                **(phase_group_fields or {}),
                 "generation_plan": games, "input_kind": "production",
                 "snapshot_digest": st.digest(snapshot),
                 "acceptance_reservation": "reserved" if snapshot["reserved_keys"] else "not-yet-selected",

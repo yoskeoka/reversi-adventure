@@ -1,6 +1,7 @@
 """Exercise the staged CLI with legal fixtures and no real searches."""
 import contextlib
 import io
+import shutil
 import sys
 import tempfile
 import time
@@ -15,6 +16,7 @@ import table32_inputs as inputs
 import table32_players as players
 import table32_scale as scale
 import table32_store as st
+import table32_verify as verifier
 import training
 from test_table32_cycle import Providers
 
@@ -125,6 +127,7 @@ class ScaleTests(unittest.TestCase):
         return matches
 
     def test_resume_reuses_shards_and_replays_same_matches(self):
+        self.config["phase_end"] = 59
         opening_plan = table32.opening_plan
 
         @lru_cache(maxsize=4)
@@ -157,6 +160,21 @@ class ScaleTests(unittest.TestCase):
         self.assertEqual(result["outcome"], "rounds-exhausted")
         self.assertEqual(result["best_round"], 1)
         self.assertGreater(result["rounds"][1]["coverage"]["scale_coverage"]["58"]["train"]["net_unique_rows"], 0)
+        first_round = result["rounds"][0]
+        group, = first_round["coverage"]["phase_groups"]
+        self.assertEqual(group["phases"], [58, 59])
+        for split in SPLITS:
+            members = group["splits"][split]
+            self.assertGreaterEqual(members["rows"], 2)
+            self.assertEqual((members["games"], members["starts"]), (1, 1))
+            self.assertEqual([row["phase"] for row in members["inputs"]], [58, 59])
+            self.assertEqual(members["input_digest"], st.digest(members["inputs"]))
+        training_report = first_round["training_report"]
+        child_report = st.read(Path(training_report["path"]))
+        self.assertEqual(training_report["digest"], st.digest(child_report))
+        self.assertEqual(child_report["phases"][0]["phases"], [58, 59])
+        self.assertEqual(resumed[0][1]["58"], resumed[0][1]["59"])
+        self.assertEqual(set(resumed[0][1]), {"58", "59"})
         self.assertFalse(resumed[0][0] & resumed[1][0])
         self.assertNotEqual(resumed[0][1], resumed[1][1])
 
@@ -164,6 +182,15 @@ class ScaleTests(unittest.TestCase):
         self.prepare()
         self.run_scale(FixtureSearch())
         self.assertEqual(self.match_results(self.root), resumed)
+
+        trial = Path(training_report["path"]).parent
+        candidate_path = trial / "candidate-artifact.json"
+        candidate = st.read(candidate_path)
+        weights = candidate["weights"]
+        weights["59"]["0"] = 2 if weights["59"].get("0") == 1 else 1
+        st.atomic(candidate_path, table32.model.make_partial_artifact(weights, candidate["provenance"]))
+        with self.assertRaisesRegex(training.TrainingError, "candidate artifact changed"):
+            verifier.verify(trial, progress=lambda *_: None)
 
     def test_game_budget_stops_before_training_and_verify_rejects_drift(self):
         self.config["budgets"]["games"] = 1
@@ -198,6 +225,39 @@ class ScaleTests(unittest.TestCase):
         with self.assertRaisesRegex(training.TrainingError, "receipt chain differs"):
             self.verify()
 
+    def test_prepare_pins_fixed_groups_and_rejects_resealed_membership(self):
+        self.config.update(phase_start=10, phase_end=59)
+        manifest = self.prepare()
+        groups = [list(range(start, start + 5)) for start in range(10, 60, 5)]
+        self.assertEqual(manifest["phase_grouping"], "five-ply-v1")
+        self.assertEqual(manifest["phase_groups"], groups)
+        manifest_path = self.root / "manifest.json"
+        st.atomic(manifest_path, st.seal({**manifest, "phase_groups": groups[:-1] + [[55, 56, 57, 58]]}))
+        with self.assertRaisesRegex(training.TrainingError, "scale phase grouping differs"):
+            self.verify()
+
+    def test_legacy_manifest_prepares_a_legacy_trial(self):
+        self.config["rounds"][0]["shards"] = []
+        manifest = self.prepare()
+        manifest.pop("phase_grouping")
+        manifest.pop("phase_groups")
+        st.atomic(self.root / "manifest.json", st.seal(manifest))
+        result = self.run_scale(FixtureSearch())
+        self.assertEqual(self.verify(), result)
+        self.assertEqual(result["outcome"], "shards-exhausted")
+        trial_path, = self.root.glob("round-*/trial-*/manifest.json")
+        trial = st.read(trial_path)
+        self.assertNotIn("phase_grouping", trial["settings"])
+        self.assertNotIn("phase_groups", trial)
+
+    def test_shard_checkout_requires_a_listed_shard(self):
+        saved_shard = str(self.base / "saved-shard")
+        self.config["reuse_shard_checkouts"] = {saved_shard: str(scale.CHECKOUT)}
+        with self.assertRaisesRegex(training.TrainingError, "roots listed in reuse_shards"):
+            scale.configured(self.config)
+        self.config["reuse_shards"] = [saved_shard]
+        self.assertEqual(scale.configured(self.config)["reuse_shard_checkouts"], self.config["reuse_shard_checkouts"])
+
     def test_early_label_shortage_stays_frozen_while_scoring_continues(self):
         from test_table32_labels import LabelTests
 
@@ -224,7 +284,8 @@ class ScaleTests(unittest.TestCase):
 
     def test_new_configuration_can_reuse_a_verified_shard(self):
         self.config["budgets"]["games"] = 1
-        self.prepare()
+        manifest = self.prepare()
+        self.assertEqual(manifest["phase_groups"], [[58]])
         old_result = self.run_scale(FixtureSearch())
         old_root = self.root
         saved_shard, = old_root.glob("round-*/shard-*")
@@ -239,6 +300,38 @@ class ScaleTests(unittest.TestCase):
         self.assertEqual(provider.calls, [])
         self.assertEqual(result["detail"]["coverage"]["scale_coverage"]["58"]["train"]["unique_rows"], 1)
         self.assertEqual(st.read(old_root / "report.json"), old_result)
+
+    def test_reuse_verifies_all_pinned_historical_source_files(self):
+        archived = self.base / "old-checkout"
+        for relative in table32.source_hashes():
+            dest = archived / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(scale.CHECKOUT / relative, dest)
+        archived_scale = archived / "tools/reversi-ai-training/table32_scale.py"
+        with archived_scale.open("a") as file:
+            file.write("\n# Historical source fixture\n")
+
+        self.config["budgets"]["games"] = 1
+        source_hashes = table32.source_hashes
+        with mock.patch.object(table32, "source_hashes", side_effect=lambda root=None: source_hashes(root or archived)):
+            self.prepare()
+            self.run_scale(FixtureSearch())
+        saved_shard, = self.root.glob("round-*/shard-*")
+        self.root = self.base / "historical-reuse"
+        self.config["reuse_shards"] = [str(saved_shard)]
+        self.config["rounds"][0]["shards"] = []
+        with self.assertRaisesRegex(training.TrainingError, "producer/feature/seed identity changed"):
+            self.prepare()
+        self.config["reuse_shard_checkouts"] = {str(saved_shard): str(archived)}
+        manifest = self.prepare()
+        self.assertEqual(manifest["reused"][0]["source_checkout"], str(archived))
+        result = self.run_scale(FixtureSearch())
+        self.assertEqual(self.verify(), result)
+        self.assertEqual(result["detail"]["coverage"]["scale_coverage"]["58"]["train"]["unique_rows"], 1)
+        with archived_scale.open("a") as file:
+            file.write("# Source drift\n")
+        with self.assertRaisesRegex(training.TrainingError, "producer/feature/seed identity changed"):
+            self.verify()
 
     def test_no_growth_stops_before_unneeded_shards(self):
         train_shards = [shard("train", seed) for seed in range(104, 107)]

@@ -16,6 +16,7 @@ TRAINER = "reversi-ai-table32-training-v1"
 OPTIMIZER = "table32_full_batch_adam_v1"
 COMBINE_VERSION = "table32-combine-v1"
 SCORE_CONTRACT = "winner-empty-v1"
+FIVE_PLY = "five-ply-v1"
 PHASE_COUNT = 60
 FEATURE_COUNT = 65
 LIMIT = 4091
@@ -47,6 +48,21 @@ def _board(board: str, side: str = "B") -> None:
 def phase(board: str) -> int:
     _board(board)
     return min(59, 60 - board.count("."))
+
+
+def phase_groups(start, end, grouping):
+    """Intersect the selected phases with the fixed training groups."""
+    if grouping not in (None, FIVE_PLY):
+        raise ValueError("unknown table32 phase grouping")
+    if not 0 <= start <= end < PHASE_COUNT:
+        raise ValueError("invalid table32 phase range")
+    groups = []
+    for current in range(start, end + 1):
+        if (grouping is None or current < 10 or current % 5 == 0
+                or not groups or groups[-1][0] < 10):
+            groups.append([])
+        groups[-1].append(current)
+    return groups
 
 
 def features(board: str, side: str) -> list[int]:
