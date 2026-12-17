@@ -415,6 +415,7 @@ mod tests {
     use crate::config::{AiConfig, DecisionMoveConfig};
     use crate::eval::strategic_profile::tests::{
         baseline_document, BASELINE_JSON, DEFAULT_PHASE_JSON, PHASE_BASELINE_JSON,
+        PREVIOUS_DEFAULT_PHASE_JSON,
     };
     use crate::search::{SearchBudget, SearchEngine, SearchOutcome};
     use reversi_engine::types::Position;
@@ -498,9 +499,12 @@ mod tests {
     }
 
     #[test]
-    fn default_uses_the_embedded_frontier_profile_and_distinct_fingerprint() {
+    fn default_uses_the_adopted_profile_and_distinct_fingerprint() {
         let embedded = StrategicEvaluator::with_profile(
             StrategicProfile::from_json(DEFAULT_PHASE_JSON).unwrap(),
+        );
+        let previous_default = StrategicEvaluator::with_profile(
+            StrategicProfile::from_json(PREVIOUS_DEFAULT_PHASE_JSON).unwrap(),
         );
         let default = StrategicEvaluator::new();
         let via_default_trait = StrategicEvaluator::default();
@@ -518,15 +522,37 @@ mod tests {
                 .unwrap()
                 .fingerprint(),
         );
-        for occupied in [18, 19, 38, 39] {
+        assert_ne!(
+            default.context_fingerprint(),
+            previous_default.context_fingerprint(),
+        );
+        for occupied in 4..=64 {
             assert_eq!(
                 default.weights(occupied).coefficients(),
                 embedded.weights(occupied).coefficients(),
+            );
+            let previous_weights = previous_default.weights(occupied);
+            let default_weights = default.weights(occupied);
+            let expected_corner_control = if (34..=48).contains(&occupied) {
+                80
+            } else {
+                previous_weights.corner_control
+            };
+            assert_eq!(default_weights.corner_control, expected_corner_control);
+            assert_eq!(
+                &default_weights.coefficients()[1..],
+                &previous_weights.coefficients()[1..],
             );
             let default_phase = default.phase_weights(occupied).unwrap();
             let embedded_phase = embedded.phase_weights(occupied).unwrap();
             assert_eq!(default_phase.board, embedded_phase.board);
             assert_eq!(default_phase.candidate, embedded_phase.candidate);
+            let previous_phase = previous_default.phase_weights(occupied).unwrap();
+            assert_eq!(default_phase.board, previous_phase.board);
+            assert_eq!(default_phase.candidate, previous_phase.candidate);
+        }
+        for (occupied, corner_control) in [(33, 100), (34, 80), (48, 80), (49, 100)] {
+            assert_eq!(default.weights(occupied).corner_control, corner_control);
         }
         assert_eq!(default.phase_weights(18).unwrap().board[0], 0);
         assert_eq!(default.phase_weights(19).unwrap().board[0], 10);
