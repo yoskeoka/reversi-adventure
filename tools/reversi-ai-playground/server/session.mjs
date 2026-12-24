@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, lstatSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -7,11 +7,14 @@ import { LineProcess } from './processes.mjs';
 import { INITIAL_BOARD, advance, flips, indexOf, legalMoves, other, play } from './rules.mjs';
 
 export const LIMITS = { openingDepth: [1, 12], midgameDepth: [1, 16], exact: [0, 30] };
-const AI = new Set(['strategic', 'novice', 'trained-baseline']);
+const AI = new Set(['strategic', 'novice', 'trained-baseline', 'table32']);
+const TABLE32_OPENINGS = ['model', 'dictionary'];
+const SHA256 = /^[0-9a-f]{64}$/;
+const ADVISOR_CONFIG_ID = /^project-ai-advisor-v2:[0-9a-f]{16}$/;
 const ADVISORS = new Set([...AI, 'oracle']);
 const CORNERS = ['a1', 'h1', 'a8', 'h8'];
-const IDS = new Set(['human', 'strategic', 'novice', 'trained-baseline', 'random', 'oracle']);
-const LABELS = { human: 'Human', strategic: 'StrategicEvaluator', novice: 'NoviceEvaluator', 'trained-baseline': 'TrainedEvaluator (baseline)', random: 'Uniform random', oracle: 'External oracle' };
+const IDS = ['human', ...AI, 'random', 'oracle'];
+const LABELS = { human: 'Human', strategic: 'StrategicEvaluator', novice: 'NoviceEvaluator', 'trained-baseline': 'TrainedEvaluator (baseline)', table32: 'table32', random: 'Uniform random', oracle: 'External oracle' };
 const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const execFileAsync = promisify(execFile);
 
@@ -26,6 +29,28 @@ function validateObservation(observation, replies, terminal, flippedDiscs) {
       !corners.every((corner, index) => observation.opponent_corners[index] === corner) ||
       observation.next !== next) throw new Error('invalid Strategic Advisor observation');
 }
+function validTable32Value(score) {
+  return score && Number.isInteger(score.value) && typeof score.exact === 'boolean' &&
+    (score.unit === 'disc_margin' && Math.abs(score.value) <= 64 || score.unit === 'evaluation_points' && !score.exact);
+}
+
+function terminalMargin(board, side) {
+  const discs = [...board];
+  const difference = discs.filter(cell => cell === side).length - discs.filter(cell => cell === other(side)).length;
+  return difference + Math.sign(difference) * discs.filter(cell => cell === '.').length;
+}
+
+function table32ScoreIsValid(score, result, child, side, terminal) {
+  if (!validTable32Value(score)) return false;
+  if (terminal) {
+    const depth = result.completed_depth === undefined ? undefined : 1;
+    return score.exact && score.unit === 'disc_margin' && score.value === terminalMargin(child, side) &&
+      score.completed_depth === depth;
+  }
+  return score.completed_depth === result.completed_depth && score.exact === result.exact &&
+    (result.completed_depth !== undefined || !score.exact && score.unit === 'disc_margin');
+}
+
 function digestTree(root) {
   const hash = createHash('sha256');
   function visit(directory, prefix = '') {
@@ -44,17 +69,25 @@ function digestTree(root) {
 const identity = (path, sha256) => ({ path, sha256 });
 
 export function catalog(config) {
+  const optional = {
+    'trained-baseline': ['trained', 'trained artifact is not configured'],
+    table32: ['table32', 'table32 artifact is not configured'],
+    oracle: ['oracle', 'oracle is not configured']
+  };
   return {
     type: 'catalog', limits: LIMITS,
-    players: [...IDS].map(id => ({ id, label: id === 'trained-baseline' && config.trained?.demo ? 'TrainedEvaluator (demo artifact, strength unverified)' : LABELS[id], available: id === 'trained-baseline' ? Boolean(config.trained) : id === 'oracle' ? Boolean(config.oracle) : true,
-      reason: id === 'trained-baseline' && !config.trained ? config.unavailable?.trained ?? 'trained artifact is not configured' : id === 'oracle' && !config.oracle ? config.unavailable?.oracle ?? 'oracle is not configured' : null }))
+    players: IDS.map(id => {
+      const [key, missing] = optional[id] ?? [];
+      const available = !key || Boolean(config[key]);
+      const label = id === 'trained-baseline' && config.trained?.demo
+        ? 'TrainedEvaluator (demo artifact, strength unverified)' : LABELS[id];
+      return { id, label, available, reason: available ? null : config.unavailable?.[key] ?? missing };
+    })
   };
 }
 
 function validatedSeat(value, config) {
-  if (!value || typeof value !== 'object' || !IDS.has(value.id)) throw new Error('unknown player ID');
-  if (value.id === 'trained-baseline' && !config.trained) throw new Error('trained artifact is unavailable');
-  if (value.id === 'oracle' && !config.oracle) throw new Error('oracle is unavailable');
+  if (!value || typeof value !== 'object' || !IDS.includes(value.id)) throw new Error('unknown player ID');
   if (value.id === 'human') {
     if (value.advisor == null || value.advisor === 'none') return { id: 'human', advisor: null };
     if (!ADVISORS.has(value.advisor.id)) throw new Error('unknown Advisor ID');
@@ -78,18 +111,48 @@ function validatedOpening(value) {
 function validatedSearch(value, config) {
   if (value.id === 'trained-baseline' && !config.trained) throw new Error('trained artifact is unavailable');
   if (value.id === 'oracle' && !config.oracle) throw new Error('oracle is unavailable');
+  if (value.id === 'table32' && !config.table32) throw new Error('table32 artifact is unavailable');
   const legacyDepth = value.depth !== undefined && value.openingDepth === undefined && value.midgameDepth === undefined;
   const openingDepth = legacyDepth ? value.depth : value.openingDepth;
   const midgameDepth = legacyDepth ? value.depth : value.midgameDepth;
   if (!Number.isInteger(openingDepth) || openingDepth < 1 || openingDepth > 12 ||
       !Number.isInteger(midgameDepth) || midgameDepth < 1 || midgameDepth > 16 ||
       !Number.isInteger(value.exact) || value.exact < 0 || value.exact > 30) throw new Error('search settings are outside accepted range');
-  return { id: value.id, openingDepth, midgameDepth, exact: value.exact };
+  const settings = { id: value.id, openingDepth, midgameDepth, exact: value.exact };
+  if (value.id === 'table32') {
+    const mode = value.table32Opening === undefined ? 'model' : value.table32Opening;
+    if (!TABLE32_OPENINGS.includes(mode)) throw new Error('invalid table32 opening mode');
+    settings.table32Opening = mode;
+  }
+  return settings;
 }
 
 function searchArgs(seat) {
   return ['--opening-depth', String(seat.openingDepth), '--midgame-depth', String(seat.midgameDepth),
     '--exact-solver-empty-squares', String(seat.exact)];
+}
+
+function evaluatorArgs(seat, config) {
+  if (seat.id === 'trained-baseline') return ['--evaluator', 'trained', '--trained-artifact', config.trained.artifact];
+  if (seat.id !== 'table32') return ['--evaluator', seat.id];
+  const { artifact, fallbackArtifact } = config.table32;
+  return [
+    '--evaluator', fallbackArtifact ? 'trained-table32-partial' : 'trained-table32',
+    '--trained-artifact', artifact, '--table32-opening', seat.table32Opening,
+    ...(fallbackArtifact ? ['--fallback-artifact', fallbackArtifact] : [])
+  ];
+}
+
+function verifyTable32Artifacts(table32) {
+  if (!SHA256.test(table32.sha256) || digest(table32.artifact) !== table32.sha256) {
+    throw new Error('table32 artifact digest mismatch');
+  }
+  if (table32.fallbackArtifact || table32.fallbackSha256 !== undefined) {
+    if (!table32.fallbackArtifact || !SHA256.test(table32.fallbackSha256) ||
+        digest(table32.fallbackArtifact) !== table32.fallbackSha256) {
+      throw new Error('table32 fallback artifact digest mismatch');
+    }
+  }
 }
 
 export function oracleDepthArgs(seat) {
@@ -153,10 +216,10 @@ export class Session {
     if (this.config.oracle && digestTree(this.config.oracle.dataDir) !== this.config.oracle.dataSha256) throw new Error('oracle data digest changed');
     for (const side of ['B', 'W']) {
       const seat = this.seat(side);
+      if (seat.id === 'table32' || seat.advisor?.id === 'table32') verifyTable32Artifacts(this.config.table32);
       if (AI.has(seat.id)) {
-        const args = ['--evaluator', seat.id === 'trained-baseline' ? 'trained' : seat.id,
-          ...searchArgs(seat), '--decision-move-phases', '--time-limit-ms', '10000'];
-        if (seat.id === 'trained-baseline') args.push('--trained-artifact', this.config.trained.artifact);
+        const args = [...evaluatorArgs(seat, this.config), ...searchArgs(seat),
+          '--decision-move-phases', '--time-limit-ms', '10000'];
         this.processes[side] = new LineProcess(this.config.cli, args, this.config.repoRoot, 12000);
       } else if (seat.id === 'oracle') {
         if (digest(this.config.oracle.binary) !== this.config.oracle.sha256) throw new Error('oracle binary digest changed');
@@ -210,9 +273,9 @@ export class Session {
           ...searchArgs(advisor), '--binary', this.config.oracle.binary, '--data-dir', this.config.oracle.dataDir,
           '--timeout', '300'], this.config.repoRoot, 310000, true);
     } else {
-      const args = ['--advisor-analysis', '--evaluator', advisor.id === 'trained-baseline' ? 'trained' : advisor.id,
+      if (advisor.id === 'table32') verifyTable32Artifacts(this.config.table32);
+      const args = ['--advisor-analysis', ...evaluatorArgs(advisor, this.config),
         ...searchArgs(advisor), '--time-limit-ms', '10000'];
-      if (advisor.id === 'trained-baseline') args.push('--trained-artifact', this.config.trained.artifact);
       if (!this.advisorConfigIds[side]) {
         const controller = new AbortController();
         this.advisorStarts[side] = controller;
@@ -221,13 +284,14 @@ export class Session {
             { cwd: this.config.repoRoot, encoding: 'utf8', timeout: 12000, maxBuffer: 1024, signal: controller.signal });
           if (controller.signal.aborted || this.closed) return;
           const configId = descriptor.stdout.trim();
-          if (!/^project-ai-advisor-v2:[0-9a-f]{16}$/.test(configId)) throw new Error('invalid Advisor configuration identity');
+          if (!ADVISOR_CONFIG_ID.test(configId)) throw new Error('invalid Advisor configuration identity');
           this.advisorConfigIds[side] = configId;
         } finally {
           if (this.advisorStarts[side] === controller) delete this.advisorStarts[side];
         }
       }
       if (this.closed) return;
+      if (advisor.id === 'table32') verifyTable32Artifacts(this.config.table32);
       this.advisorProcesses[side] = new LineProcess(this.config.cli, args, this.config.repoRoot, 12000);
     }
     return this.advisorProcesses[side];
@@ -258,28 +322,44 @@ export class Session {
       const line = await process.command(`${positionId}\t${board}\t${side}`);
       if (this.closed || this.revision !== revision || this.board !== board || this.turn !== side || !this.advisor?.pending) return;
       const result = JSON.parse(line);
+      const table32 = advisor.id === 'table32';
+      const searched = Number.isInteger(result.completed_depth) && result.completed_depth >= 1;
+      const lookedUp = table32 && advisor.table32Opening === 'dictionary' && result.completed_depth === undefined;
       if (result.schema_version !== 2 || result.score_contract !== 'winner-empty-v1' || result.position_id !== positionId || result.board !== board || result.side !== side ||
-          result.outcome !== 'move' || !Number.isInteger(result.completed_depth) || result.completed_depth < 1 ||
+          result.outcome !== 'move' || (!searched && !lookedUp) ||
           typeof result.exact !== 'boolean' || !Array.isArray(result.scores) || result.scores.length !== moves.length ||
           result.config_id !== (advisor.id === 'oracle' ? oracleConfigId(advisor) : this.advisorConfigIds[side])) throw new Error('invalid Advisor response');
+      if (table32 && (!validTable32Value(result.current_value) || result.current_value.exact ||
+          result.current_value.completed_depth !== undefined)) throw new Error('invalid table32 current evaluation');
       const seen = new Set();
       for (const score of result.scores) {
         if (!score || !moves.includes(score.move) || seen.has(score.move) || !Number.isFinite(score.value) ||
-            !Number.isInteger(score.completed_depth) || score.completed_depth < 0 || typeof score.exact !== 'boolean') throw new Error('invalid Advisor score');
+            typeof score.exact !== 'boolean') throw new Error('invalid Advisor score');
         const child = play(board, side, score.move);
         const replies = legalMoves(child, other(side));
         const terminal = !replies.length && !legalMoves(child, side).length;
-        if (terminal ? (!score.exact || score.completed_depth !== 1) :
-          (score.completed_depth !== result.completed_depth || score.exact !== result.exact)) throw new Error('invalid Advisor score');
+        if (table32) {
+          if (!table32ScoreIsValid(score, result, child, side, terminal)) throw new Error('invalid table32 Advisor score');
+        } else if (terminal ? (!score.exact || score.completed_depth !== 1) :
+          (score.completed_depth !== result.completed_depth || score.exact !== result.exact)) {
+          throw new Error('invalid Advisor score');
+        }
         if (advisor.id === 'strategic') {
           validateObservation(score.observation, replies, terminal, flips(board, side, indexOf(score.move)).length);
         }
         seen.add(score.move);
       }
       if (result.exact !== result.scores.every(score => score.exact)) throw new Error('invalid Advisor exactness');
-      const scores = result.scores.map(({ move, value, exact, observation }) => advisor.id === 'strategic'
-        ? { move, value, exact, observation } : { move, value });
+      const scores = result.scores.map(({ move, value, exact, observation, unit }) => {
+        if (table32) return { move, value, exact, unit };
+        if (advisor.id === 'strategic') return { move, value, exact, observation };
+        return { move, value };
+      });
       this.advisor = { seat: side, pending: false, scores, error: null };
+      if (table32) {
+        const { value, exact, unit } = result.current_value;
+        this.advisor.currentValue = { value, exact, unit };
+      }
       this.publish();
     })().catch(error => {
       if (this.closed || this.revision !== revision || this.board !== board || this.turn !== side || !this.advisor?.pending) return;
@@ -389,6 +469,19 @@ export function verifyConfig(config) {
   statSync(config.cli);
   config.cliSha256 = digest(config.cli);
   if (config.trained) { statSync(config.trained.artifact); config.trained.sha256 = digest(config.trained.artifact); }
+  if (config.table32) {
+    verifyTable32Artifacts(config.table32);
+    for (const table32Opening of TABLE32_OPENINGS) {
+      const args = evaluatorArgs({ id: 'table32', table32Opening }, config);
+      try {
+        const id = execFileSync(config.cli, [...args, '--advisor-analysis', '--print-advisor-config-id'],
+          { cwd: config.repoRoot, encoding: 'utf8', timeout: 12000, maxBuffer: 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+        if (!ADVISOR_CONFIG_ID.test(id.trim())) throw new Error('invalid configuration identity');
+      } catch (error) {
+        throw new Error('table32 model failed CLI validation', { cause: error });
+      }
+    }
+  }
   if (config.oracle) { statSync(config.oracle.binary); if (!statSync(config.oracle.dataDir).isDirectory()) throw new Error('oracle dataDir is not a directory'); config.oracle.sha256 = digest(config.oracle.binary); config.oracle.dataSha256 = digestTree(config.oracle.dataDir); }
   return config;
 }

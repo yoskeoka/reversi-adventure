@@ -301,7 +301,7 @@ fn inverse_symmetry(symmetry: usize) -> usize {
     }
 }
 
-fn transform_square(square: u8, symmetry: usize) -> u8 {
+pub(super) const fn transform_square(square: u8, symmetry: usize) -> u8 {
     let row = square / 8;
     let col = square % 8;
     let (row, col) = match symmetry {
@@ -313,7 +313,7 @@ fn transform_square(square: u8, symmetry: usize) -> u8 {
         5 => (7 - row, col),     // reflect horizontally
         6 => (col, row),         // reflect main diagonal
         7 => (7 - col, 7 - row), // reflect anti-diagonal
-        _ => unreachable!("invalid symmetry"),
+        _ => panic!("invalid symmetry"),
     };
     row * 8 + col
 }

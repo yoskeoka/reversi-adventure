@@ -3,8 +3,9 @@ import "./style.css";
 type Color = "black" | "white";
 type Opening = { kind: "standard" } | { kind: "xot"; list: "large" | "small"; notation: string };
 type Player = { id: string; label?: string; available?: boolean; reason?: string };
-type SearchSettings = { id: string; openingDepth: number; midgameDepth: number; exact: number };
-type Seat = { id: string; openingDepth?: number; midgameDepth?: number; exact?: number; advisor?: SearchSettings | null };
+type Table32Opening = "model" | "dictionary";
+type SearchSettings = { id: string; openingDepth: number; midgameDepth: number; exact: number; table32Opening?: Table32Opening };
+type Seat = { id: string; openingDepth?: number; midgameDepth?: number; exact?: number; table32Opening?: Table32Opening; advisor?: SearchSettings | null };
 type CandidateObservation = {
   opponent_legal_moves: number;
   opponent_corners: string[];
@@ -12,14 +13,18 @@ type CandidateObservation = {
   openness: number;
   next: "opponent_move" | "opponent_pass" | "game_over";
 };
-type AdvisorScore = { move: string; value: number; exact?: boolean; observation?: CandidateObservation };
+type ScoreUnit = "disc_margin" | "evaluation_points";
+type AdvisorScore = { move: string; value: number; exact?: boolean; unit?: ScoreUnit; observation?: CandidateObservation };
 type StrategicDisplay = {
   value: string;
   unit: "差" | "石";
   label: string;
   observation: CandidateObservation;
 };
-type AdvisorState = { pending: boolean; scores: AdvisorScore[] | null; error: string | null; seat: "B" | "W" | null };
+type AdvisorState = {
+  pending: boolean; scores: AdvisorScore[] | null; error: string | null; seat: "B" | "W" | null;
+  currentValue?: { value: number; exact: boolean; unit: ScoreUnit };
+};
 type Snapshot = {
   sessionId: string;
   revision: number;
@@ -46,6 +51,11 @@ type ServerMessage =
   | { type: "error"; error?: string; message?: string; request?: "start" | "resume"; replaced?: boolean };
 
 const tokenKey = "reversi-ai-playground-token";
+const searchingPlayers = ["strategic", "novice", "trained-baseline", "table32", "oracle"];
+const openingLabels = { model: "部分モデルの通常評価", dictionary: "辞書" };
+function openingSetting(name: string) {
+  return `<label class="table32-opening" hidden>未学習の序盤評価 <select name="${name}"><option value="model">${openingLabels.model}</option><option value="dictionary">${openingLabels.dictionary}</option></select></label>`;
+}
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
   <main class="shell">
@@ -53,8 +63,8 @@ app.innerHTML = `
     <section class="setup" aria-labelledby="setup-title">
       <div class="section-heading"><h2 id="setup-title">新しい対局</h2><p>設定は次の対局から適用されます。</p></div>
       <div class="seats">
-        <fieldset data-seat="black"><legend><span class="disc black"></span> 黒</legend><label>対局者 <select name="player"></select></label><div class="ai-settings search-settings"><label>序盤探索深さ（1〜20手） <input name="openingDepth" type="number" min="1" max="12" value="4"></label><label>中盤探索深さ（21〜60手） <input name="midgameDepth" type="number" min="1" max="16" value="4"></label><label>完全読み開始空き数 <input name="exact" type="number" min="0" max="30" value="12"></label></div><div class="advisor-settings"><label>Human Advisor <select name="advisor"></select></label><div class="ai-settings advisor-search-settings"><label>序盤探索深さ（1〜20手） <input name="advisorOpeningDepth" type="number" min="1" max="12" value="4"></label><label>中盤探索深さ（21〜60手） <input name="advisorMidgameDepth" type="number" min="1" max="16" value="4"></label><label>完全読み開始空き数 <input name="advisorExact" type="number" min="0" max="30" value="12"></label></div></div></fieldset>
-        <fieldset data-seat="white"><legend><span class="disc white"></span> 白</legend><label>対局者 <select name="player"></select></label><div class="ai-settings search-settings"><label>序盤探索深さ（1〜20手） <input name="openingDepth" type="number" min="1" max="12" value="4"></label><label>中盤探索深さ（21〜60手） <input name="midgameDepth" type="number" min="1" max="16" value="4"></label><label>完全読み開始空き数 <input name="exact" type="number" min="0" max="30" value="12"></label></div><div class="advisor-settings"><label>Human Advisor <select name="advisor"></select></label><div class="ai-settings advisor-search-settings"><label>序盤探索深さ（1〜20手） <input name="advisorOpeningDepth" type="number" min="1" max="12" value="4"></label><label>中盤探索深さ（21〜60手） <input name="advisorMidgameDepth" type="number" min="1" max="16" value="4"></label><label>完全読み開始空き数 <input name="advisorExact" type="number" min="0" max="30" value="12"></label></div></div></fieldset>
+        <fieldset data-seat="black"><legend><span class="disc black"></span> 黒</legend><label>対局者 <select name="player"></select></label><div class="ai-settings search-settings"><label>序盤探索深さ（1〜20手） <input name="openingDepth" type="number" min="1" max="12" value="4"></label><label>中盤探索深さ（21〜60手） <input name="midgameDepth" type="number" min="1" max="16" value="4"></label><label>完全読み開始空き数 <input name="exact" type="number" min="0" max="30" value="12"></label>${openingSetting("table32Opening")}</div><div class="advisor-settings"><label>Human Advisor <select name="advisor"></select></label><div class="ai-settings advisor-search-settings"><label>序盤探索深さ（1〜20手） <input name="advisorOpeningDepth" type="number" min="1" max="12" value="4"></label><label>中盤探索深さ（21〜60手） <input name="advisorMidgameDepth" type="number" min="1" max="16" value="4"></label><label>完全読み開始空き数 <input name="advisorExact" type="number" min="0" max="30" value="12"></label>${openingSetting("advisorTable32Opening")}</div></div></fieldset>
+        <fieldset data-seat="white"><legend><span class="disc white"></span> 白</legend><label>対局者 <select name="player"></select></label><div class="ai-settings search-settings"><label>序盤探索深さ（1〜20手） <input name="openingDepth" type="number" min="1" max="12" value="4"></label><label>中盤探索深さ（21〜60手） <input name="midgameDepth" type="number" min="1" max="16" value="4"></label><label>完全読み開始空き数 <input name="exact" type="number" min="0" max="30" value="12"></label>${openingSetting("table32Opening")}</div><div class="advisor-settings"><label>Human Advisor <select name="advisor"></select></label><div class="ai-settings advisor-search-settings"><label>序盤探索深さ（1〜20手） <input name="advisorOpeningDepth" type="number" min="1" max="12" value="4"></label><label>中盤探索深さ（21〜60手） <input name="advisorMidgameDepth" type="number" min="1" max="16" value="4"></label><label>完全読み開始空き数 <input name="advisorExact" type="number" min="0" max="30" value="12"></label>${openingSetting("advisorTable32Opening")}</div></div></fieldset>
       </div>
       <div class="start-row">
         <label>開始局面 <select id="opening"><option value="standard">通常</option><option value="xot">XOT（large）</option><option value="xot-small">XOT（small）</option></select></label>
@@ -65,6 +75,7 @@ app.innerHTML = `
     <section class="game" aria-label="対局">
       <div class="board-panel"><div class="board-labels" aria-hidden="true"><span></span><span>a</span><span>b</span><span>c</span><span>d</span><span>e</span><span>f</span><span>g</span><span>h</span></div><div class="board-with-ranks"><div class="ranks" aria-hidden="true"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span></div><div id="board" class="board" role="group" aria-label="Reversi 盤面"></div></div></div>
       <aside class="game-info"><p class="eyebrow">CURRENT GAME</p><h2 id="turn">対局を開始してください</h2><p id="activity" class="activity" aria-live="polite"></p><div class="score"><p><span class="disc black"></span> 黒 <strong id="black-count">2</strong></p><p><span class="disc white"></span> 白 <strong id="white-count">2</strong></p></div>
+        <p id="current-evaluation" class="advisor-status" hidden></p>
         <ul id="advisor-legend" hidden>
           <li id="heuristic-legend" hidden>差 — 探索候補内の最高評価との差（評価点）。0 はその中の最高評価。</li>
           <li id="exact-legend" hidden>石 — 完全読みの石差（手番側）。</li>
@@ -206,7 +217,7 @@ function renderCatalog(message: Extract<ServerMessage, { type: "catalog" }>) {
       const option = new Option(`${player.label ?? player.id}${player.available === false ? `（利用不可: ${player.reason ?? "未設定"}）` : ""}`, player.id);
       option.disabled = player.available === false;
       select.add(option);
-      if (["strategic", "novice", "trained-baseline", "oracle"].includes(player.id)) {
+      if (searchingPlayers.includes(player.id)) {
         const advisorOption = new Option(option.text, player.id);
         advisorOption.disabled = option.disabled;
         advisor.add(advisorOption);
@@ -233,9 +244,11 @@ function renderCatalog(message: Extract<ServerMessage, { type: "catalog" }>) {
 function updateSettings(field: HTMLFieldSetElement) {
   const player = field.querySelector<HTMLSelectElement>("[name=player]")!.value;
   const advisor = field.querySelector<HTMLSelectElement>("[name=advisor]")!.value;
-  field.querySelector<HTMLElement>(".search-settings")!.hidden = !["strategic", "novice", "trained-baseline", "oracle"].includes(player);
+  field.querySelector<HTMLElement>(".search-settings")!.hidden = !searchingPlayers.includes(player);
   field.querySelector<HTMLElement>(".advisor-settings")!.hidden = player !== "human";
   field.querySelector<HTMLElement>(".advisor-search-settings")!.hidden = player !== "human" || advisor === "none";
+  field.querySelector<HTMLElement>(".search-settings .table32-opening")!.hidden = player !== "table32";
+  field.querySelector<HTMLElement>(".advisor-settings .table32-opening")!.hidden = advisor !== "table32";
 }
 
 function readSeat(field: HTMLFieldSetElement): Seat | undefined {
@@ -244,13 +257,13 @@ function readSeat(field: HTMLFieldSetElement): Seat | undefined {
   if (id === "human") {
     const advisorId = field.querySelector<HTMLSelectElement>("[name=advisor]")!.value;
     if (advisorId === "none") return { id, advisor: null };
-    if (!["strategic", "novice", "trained-baseline", "oracle"].includes(advisorId) || players.find((player) => player.id === advisorId)?.available !== true) {
+    if (!searchingPlayers.includes(advisorId) || players.find((player) => player.id === advisorId)?.available !== true) {
       showError("利用可能な Advisor を選んでください。"); return;
     }
     const settings = readSearchSettings(field, advisorId, "advisor");
     return settings ? { id, advisor: settings } : undefined;
   }
-  if (!["strategic", "novice", "trained-baseline", "oracle"].includes(id)) return { id };
+  if (!searchingPlayers.includes(id)) return { id };
   return readSearchSettings(field, id, "player");
 }
 
@@ -261,7 +274,12 @@ function readSearchSettings(field: HTMLFieldSetElement, id: string, role: "playe
   if (inputs.some((input, index) => input.value.trim() === "" || !Number.isInteger(values[index]) || values[index] < Number(input.min) || values[index] > Number(input.max))) {
     showError("探索設定が許可範囲外です。"); return;
   }
-  return { id, openingDepth: values[0], midgameDepth: values[1], exact: values[2] };
+  const settings: SearchSettings = { id, openingDepth: values[0], midgameDepth: values[1], exact: values[2] };
+  if (id === "table32") {
+    const mode = role === "advisor" ? "advisorTable32Opening" : "table32Opening";
+    settings.table32Opening = field.querySelector<HTMLSelectElement>(`[name=${mode}]`)!.value === "dictionary" ? "dictionary" : "model";
+  }
+  return settings;
 }
 
 function renderSnapshot(state: Snapshot) {
@@ -273,6 +291,7 @@ function renderSnapshot(state: Snapshot) {
   const strategicScores = strategic && scores ? strategicScoreDisplay(scores) : null;
   renderBoard(state, interactive, strategic ? null : scores, strategicScores);
   updateAdvisorLegend(strategicScores);
+  updateCurrentEvaluation(scores ? state.advisor?.currentValue : undefined);
   updateCandidatePanel(state, strategicScores);
   byId("black-count").textContent = String(state.counts.B);
   byId("white-count").textContent = String(state.counts.W);
@@ -303,6 +322,7 @@ function renderBoard(state: Snapshot, interactive: boolean,
     const legacyScore = scores?.get(move);
     let description = "空き";
     cell.replaceChildren();
+    cell.removeAttribute("title");
     if (disc === "B" || disc === "W") {
       const piece = document.createElement("span");
       piece.className = `piece ${disc === "B" ? "black" : "white"}`;
@@ -321,7 +341,14 @@ function renderBoard(state: Snapshot, interactive: boolean,
       } else if (legacyScore) {
         hint.className = "hint-score";
         hint.textContent = signedScore(legacyScore.value);
-        description += ` Advisor ${hint.textContent}`;
+        if (legacyScore.unit) {
+          hint.textContent += scoreUnit(legacyScore.unit);
+          const label = `${scoreDescription(legacyScore.unit, legacyScore.exact)} ${hint.textContent}`;
+          cell.title = label;
+          description += ` Advisor ${label}`;
+        } else {
+          description += ` Advisor ${hint.textContent}`;
+        }
       } else {
         hint.className = "hint";
         hint.textContent = "●";
@@ -337,6 +364,7 @@ function renderBoard(state: Snapshot, interactive: boolean,
 function clearAdvisorDisplay() {
   if (snapshot) renderBoard(snapshot, false);
   updateAdvisorLegend(null);
+  updateCurrentEvaluation();
   updateCandidatePanel();
   for (const id of ["black-advisor-status", "white-advisor-status", "advisor-error"]) byId(id).textContent = "";
 }
@@ -347,6 +375,7 @@ function clearGame() {
   for (const cell of cells) {
     cell.replaceChildren();
     cell.classList.remove("last");
+    cell.removeAttribute("title");
     cell.disabled = true;
     cell.setAttribute("aria-label", cell.dataset.move!);
   }
@@ -369,8 +398,10 @@ function seatLabel(seat: Seat) {
   const name = players.find((player) => player.id === seat.id)?.label ?? seat.id;
   const search = seat.openingDepth !== undefined ? ` · 序盤 ${seat.openingDepth} · 中盤 ${seat.midgameDepth} · 完全読み開始空き数 ${seat.exact}` : "";
   const advisorName = seat.advisor ? players.find((player) => player.id === seat.advisor?.id)?.label ?? seat.advisor.id : null;
-  const advisor = seat.advisor ? ` · Advisor ${advisorName}（序盤 ${seat.advisor.openingDepth}・中盤 ${seat.advisor.midgameDepth}・完全読み開始空き数 ${seat.advisor.exact}）` : "";
-  return `${name}${search}${advisor}`;
+  const opening = seat.table32Opening ? ` · ${openingLabels[seat.table32Opening]}` : "";
+  const advisorOpening = seat.advisor?.table32Opening ? `・${openingLabels[seat.advisor.table32Opening]}` : "";
+  const advisor = seat.advisor ? ` · Advisor ${advisorName}（序盤 ${seat.advisor.openingDepth}・中盤 ${seat.advisor.midgameDepth}・完全読み開始空き数 ${seat.advisor.exact}${advisorOpening}）` : "";
+  return `${name}${search}${opening}${advisor}`;
 }
 
 function scoreMap(state: Snapshot): Map<string, AdvisorScore> | null {
@@ -454,6 +485,22 @@ function inspectCandidate(move?: string) {
   byId("candidate-openness").textContent = observation ? String(observation.openness) : "";
   byId("candidate-corners").textContent = observation?.opponent_corners.length
     ? `相手がすぐ取れる隅 ${observation.opponent_corners.join("、")}` : "";
+}
+
+function scoreUnit(unit: ScoreUnit) {
+  return unit === "disc_margin" ? "石" : "点";
+}
+
+function scoreDescription(unit: ScoreUnit, exact?: boolean) {
+  return unit === "disc_margin" ? exact ? "確定石差" : "推定石差" : "評価点";
+}
+
+function updateCurrentEvaluation(score?: AdvisorState["currentValue"]) {
+  const output = byId("current-evaluation");
+  output.hidden = !score;
+  output.textContent = score
+    ? `現在の評価（手番側の${scoreDescription(score.unit, score.exact)}） ${signedScore(score.value)}${scoreUnit(score.unit)}`
+    : "";
 }
 
 function signedScore(value: number): string {

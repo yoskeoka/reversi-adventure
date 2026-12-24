@@ -6,7 +6,7 @@ use super::endgame::terminal_score;
 use super::ordering::order_moves_with_successors;
 use super::tt::{Bound, TranspositionTable, TtEntry, ZobristKeys};
 use super::{AnalysisScore, SearchBudget, SearchOutcome};
-use crate::eval::{BoardEvaluator, EvalResult};
+use crate::eval::{BoardEvaluator, EvalResult, ScoreUnit};
 
 /// Negascout search with iterative deepening.
 pub struct Negascout<'a, E: BoardEvaluator + ?Sized> {
@@ -110,6 +110,11 @@ impl<'a, E: BoardEvaluator + ?Sized> Negascout<'a, E> {
                         position: candidate.position,
                         value: -result.score + adjustment,
                         adjustment,
+                        unit: if exact {
+                            ScoreUnit::Discs
+                        } else {
+                            self.evaluator.heuristic_score_unit()
+                        },
                         completed_depth: if terminal { 1 } else { depth },
                         exact,
                     },

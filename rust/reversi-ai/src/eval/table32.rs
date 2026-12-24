@@ -6,16 +6,23 @@ use std::sync::OnceLock;
 
 use reversi_engine::{
     board::Board,
+    moves,
     types::{Color, Position},
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::{sha256_hex, stable_context_fingerprint, BoardEvaluator, EvalFactors, EvalResult};
+use super::opening_dictionary::OpeningDictionary;
+use super::{
+    sha256_hex, stable_context_fingerprint, BoardEvaluator, EvalFactors, EvalResult, PositionScore,
+    ScoreUnit,
+};
+use crate::search::endgame::terminal_score;
 
 pub const IDENTITY: &str = "reversi-ai-pattern-table32-v1";
 pub const PARTIAL_IDENTITY: &str = "reversi-ai-pattern-table32-partial-v1";
 pub const PHASE_COUNT: usize = 60;
+const LAST_OPENING_PHASE: usize = 9;
 pub const PARAMETER_COUNT: usize = 612425;
 const LIMIT: i64 = 4091;
 const OFFSETS: [usize; 17] = [
@@ -144,6 +151,7 @@ fn sha(value: &Value, length: usize) -> bool {
 pub struct Table32Evaluator {
     tables: Vec<Option<HashMap<usize, i16>>>,
     context: u64,
+    dictionary: Option<&'static OpeningDictionary<'static>>,
 }
 
 impl Table32Evaluator {
@@ -152,6 +160,18 @@ impl Table32Evaluator {
         let artifact =
             serde_json::from_slice(&bytes).map_err(|e| format!("invalid table32 JSON: {e}"))?;
         Self::from_json_value(artifact)
+    }
+
+    /// Enable and validate the embedded opening dictionary for this model.
+    pub fn with_opening_dictionary(mut self) -> Result<Self, String> {
+        if self.dictionary.is_some() {
+            return Ok(self);
+        }
+        let dictionary = OpeningDictionary::embedded()?;
+        self.context =
+            stable_context_fingerprint(&[self.context, dictionary.context_fingerprint()]);
+        self.dictionary = Some(dictionary);
+        Ok(self)
     }
 
     pub fn from_json_value(artifact: Value) -> Result<Self, String> {
@@ -238,7 +258,11 @@ impl Table32Evaluator {
             0x7461626c65333201,
             u64::from_le_bytes(hash[..8].try_into().expect("SHA length")),
         ]);
-        Ok(Self { tables, context })
+        Ok(Self {
+            tables,
+            context,
+            dictionary: None,
+        })
     }
 }
 
@@ -256,6 +280,14 @@ impl BoardEvaluator for Table32Evaluator {
             factors: EvalFactors::default(),
         }
     }
+    fn table32_position_score(&self, board: &Board, color: Color) -> Option<PositionScore> {
+        Some(current_position_score(self, board, color, ScoreUnit::Discs))
+    }
+
+    fn heuristic_score_unit(&self) -> ScoreUnit {
+        ScoreUnit::Discs
+    }
+
     fn name(&self) -> &str {
         "trained-table32"
     }
@@ -300,6 +332,18 @@ impl PartialTable32Evaluator {
         })
     }
 
+    /// Enable and validate the embedded opening dictionary for this model.
+    pub fn with_opening_dictionary(mut self) -> Result<Self, String> {
+        if self.partial.dictionary.is_some() {
+            return Ok(self);
+        }
+        let dictionary = OpeningDictionary::embedded()?;
+        self.context =
+            stable_context_fingerprint(&[self.context, dictionary.context_fingerprint()]);
+        self.partial.dictionary = Some(dictionary);
+        Ok(self)
+    }
+
     /// The table consulted for this board, or None when the fallback handles it.
     pub fn selected_phase(&self, board: &Board) -> Option<usize> {
         let current = phase(board);
@@ -329,11 +373,68 @@ impl BoardEvaluator for PartialTable32Evaluator {
             None => self.fallback.evaluate(board, color),
         }
     }
+    fn table32_position_score(&self, board: &Board, color: Color) -> Option<PositionScore> {
+        let unit = if self.selected_phase(board).is_some() {
+            ScoreUnit::Discs
+        } else {
+            self.fallback.heuristic_score_unit()
+        };
+        Some(current_position_score(self, board, color, unit))
+    }
+
+    fn opening_dictionary_covers_phase(&self, phase: usize) -> bool {
+        self.partial.dictionary.is_some()
+            && phase <= LAST_OPENING_PHASE
+            && self.partial.tables[phase].is_none()
+    }
+
+    fn opening_score(&self, board: &Board, turn: Color) -> Option<i32> {
+        self.partial
+            .dictionary
+            .filter(|_| self.opening_dictionary_covers_phase(phase(board)))?
+            .score(board, turn)
+    }
+
+    fn heuristic_score_unit(&self) -> ScoreUnit {
+        self.fallback.heuristic_score_unit()
+    }
+
     fn name(&self) -> &str {
         "trained-table32-partial"
     }
     fn context_fingerprint(&self) -> u64 {
         self.context
+    }
+}
+
+fn current_position_score(
+    evaluator: &impl BoardEvaluator,
+    board: &Board,
+    perspective: Color,
+    model_unit: ScoreUnit,
+) -> PositionScore {
+    let turn = if moves::has_legal_move(board, perspective) {
+        perspective
+    } else if moves::has_legal_move(board, perspective.opponent()) {
+        perspective.opponent()
+    } else {
+        return PositionScore {
+            value: terminal_score(board, perspective),
+            unit: ScoreUnit::Discs,
+            exact: true,
+        };
+    };
+    if let Some(value) = evaluator.opening_score(board, turn) {
+        return PositionScore {
+            value: if turn == perspective { value } else { -value },
+            unit: ScoreUnit::Discs,
+            exact: false,
+        };
+    }
+    PositionScore {
+        value: evaluator.evaluate(board, perspective).score,
+        unit: model_unit,
+        exact: false,
     }
 }
 
@@ -438,6 +539,170 @@ mod tests {
         )
         .is_err());
     }
+    #[test]
+    fn opening_lookup_honors_current_and_candidate_phase_independently() {
+        use crate::config::DecisionMoveConfig;
+        use crate::player::AiPlayer;
+        use crate::search::{SearchBudget, SearchEngine, SearchOutcome};
+
+        let evaluator = PartialTable32Evaluator::from_json_value(
+            partial_fixture(&[8, 15]),
+            Box::new(Fallback(1)),
+        )
+        .unwrap();
+        let model_identity = evaluator.context_fingerprint();
+        let evaluator = evaluator.with_opening_dictionary().unwrap();
+        let dictionary_identity = evaluator.context_fingerprint();
+        assert_ne!(model_identity, dictionary_identity);
+        let evaluator = evaluator.with_opening_dictionary().unwrap();
+        assert_eq!(dictionary_identity, evaluator.context_fingerprint());
+
+        // Reachable phase 8 where f4 wipes out White on the ninth placement.
+        let board = Board::from_string(
+            "....B...\n...B....\n.BBBW...\n...BW...\n...BW...\n...B....\n...B....\n........",
+        )
+        .unwrap();
+        let side = Color::Black;
+        assert_eq!(phase(&board), 8);
+        assert_eq!(
+            evaluator
+                .table32_position_score(&board, side)
+                .unwrap()
+                .value,
+            0
+        );
+        assert_eq!(evaluator.opening_score(&board, side), None);
+
+        let mut engine = SearchEngine::new();
+        let config = DecisionMoveConfig::new(1, 1, 0).unwrap();
+        let budget = SearchBudget::unbounded();
+        let advice = engine
+            .analyze_with_budget(&board, side, &evaluator, &config, &budget)
+            .unwrap();
+        assert_eq!(advice.completed_depth, 0);
+        assert!(advice.scores.iter().any(|score| !score.exact));
+        assert_eq!(
+            advice.scores.len(),
+            moves::legal_moves(&board, side).count_ones() as usize
+        );
+        let terminal = Position::new(3, 5);
+        let solved = advice
+            .scores
+            .iter()
+            .find(|score| score.position == terminal)
+            .unwrap();
+        assert!(solved.exact);
+        assert_eq!(solved.value, 64);
+        assert_eq!(solved.unit, ScoreUnit::Discs);
+
+        let child = moves::make_move(&board, side, Position::new(1, 5));
+        let child_side = side.opponent();
+        assert_eq!(phase(&child), 9);
+        let current = evaluator
+            .table32_position_score(&child, child_side)
+            .unwrap();
+        assert_eq!(
+            Some(current.value),
+            evaluator.opening_score(&child, child_side)
+        );
+        assert_eq!(current.unit, ScoreUnit::Discs);
+        assert!(!current.exact);
+        let after_boundary = engine
+            .analyze_with_budget(&child, child_side, &evaluator, &config, &budget)
+            .unwrap();
+        assert_eq!(after_boundary.completed_depth, 1);
+
+        let mut player = AiPlayer::new(
+            Box::new(evaluator),
+            config.search_config_for_stones(board.occupied().count_ones()),
+        );
+        let selected = player.think(&board, side, &budget);
+        assert_eq!(selected.outcome, SearchOutcome::Move(terminal));
+        assert_eq!(selected.outcome, advice.outcome);
+        assert_eq!(selected.root_scores, advice.scores);
+        assert!(selected.pv.is_empty());
+    }
+
+    #[test]
+    fn opening_lookup_keeps_the_movers_perspective_after_an_opponent_pass() {
+        use crate::config::DecisionMoveConfig;
+        use crate::search::{SearchBudget, SearchEngine};
+
+        let evaluator =
+            PartialTable32Evaluator::from_json_value(partial_fixture(&[15]), Box::new(Fallback(1)))
+                .unwrap()
+                .with_opening_dictionary()
+                .unwrap();
+        let board = Board::from_string(
+            "B.......\n.B......\nWWBB....\n...BB...\n...BBB..\n........\n........\n........",
+        )
+        .unwrap();
+        let side = Color::White;
+        let position = Position::new(0, 2);
+        let child = moves::make_move(&board, side, position);
+        assert!(!moves::has_legal_move(&child, side.opponent()));
+        assert!(moves::has_legal_move(&child, side));
+
+        let config = DecisionMoveConfig::new(1, 1, 0).unwrap();
+        let analysis = SearchEngine::new()
+            .analyze_with_budget(
+                &board,
+                side,
+                &evaluator,
+                &config,
+                &SearchBudget::unbounded(),
+            )
+            .unwrap();
+        let candidate = analysis
+            .scores
+            .iter()
+            .find(|score| score.position == position)
+            .unwrap();
+        assert_eq!(candidate.completed_depth, 0);
+        // Saved score p08-048788 is from the perspective of White, who plays again.
+        assert_eq!(candidate.value, -42);
+        assert_eq!(
+            evaluator
+                .table32_position_score(&child, side.opponent())
+                .unwrap()
+                .value,
+            42
+        );
+    }
+
+    #[test]
+    fn opening_lookup_falls_back_for_an_arbitrary_setup() {
+        use crate::config::DecisionMoveConfig;
+        use crate::search::{SearchBudget, SearchEngine};
+
+        let evaluator =
+            PartialTable32Evaluator::from_json_value(partial_fixture(&[15]), Box::new(Fallback(1)))
+                .unwrap()
+                .with_opening_dictionary()
+                .unwrap();
+        let config = DecisionMoveConfig::new(1, 1, 0).unwrap();
+        let side = Color::Black;
+        let board = Board::from_string(
+            "WB......\nBW......\n........\n........\n........\n........\n........\n........",
+        )
+        .unwrap();
+        assert_eq!(phase(&board), 0);
+        assert_ne!(moves::legal_moves(&board, side), 0);
+        assert_eq!(evaluator.opening_score(&board, side), None);
+
+        let result = SearchEngine::new()
+            .analyze_with_budget(
+                &board,
+                side,
+                &evaluator,
+                &config,
+                &SearchBudget::unbounded(),
+            )
+            .unwrap();
+        assert_eq!(result.completed_depth, 1);
+        assert!(result.scores.iter().all(|score| score.completed_depth == 1));
+    }
+
     #[test]
     fn shared_python_fixture_matches_geometry_prediction_and_digest() {
         let fixture = fixture();

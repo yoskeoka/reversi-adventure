@@ -19,7 +19,7 @@ legend { padding: 0 8px; font-weight: 700; }
 label { display: grid; gap: 5px; color: #c8ddca; font-size: .86rem; }
 select, input { width: 100%; background: #0c1c13; color: #f2f8f2; border: 1px solid #56775d; border-radius: 8px; padding: 9px; }
 .ai-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin-top: 12px; }
-.ai-settings[hidden], .advisor-settings[hidden] { display: none; }
+.ai-settings[hidden], .advisor-settings[hidden], .table32-opening[hidden] { display: none; }
 .advisor-settings { margin-top: 12px; border-top: 1px solid #46664c; padding-top: 12px; }
 .start-row { flex-wrap: wrap; }
 .start-row label { flex: 1 1 180px; max-width: 320px; }

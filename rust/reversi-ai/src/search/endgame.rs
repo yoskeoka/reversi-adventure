@@ -6,6 +6,7 @@ use reversi_engine::types::{Color, Position};
 use super::ordering::order_moves;
 use super::tt::{Bound, ZobristKeys};
 use super::{AnalysisScore, SearchBudget, SearchOutcome};
+use crate::eval::ScoreUnit;
 
 const NOT_A_FILE: u64 = 0xfefefefefefefefe;
 const NOT_H_FILE: u64 = 0x7f7f7f7f7f7f7f7f;
@@ -333,6 +334,7 @@ impl<'a> EndgameSolver<'a> {
                 position: candidate.position,
                 value,
                 adjustment: 0,
+                unit: ScoreUnit::Discs,
                 completed_depth: if terminal { 1 } else { depth },
                 exact: true,
             });

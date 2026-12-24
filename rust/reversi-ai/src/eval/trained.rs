@@ -9,7 +9,9 @@ use reversi_engine::{board::Board, types::Color};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::{sha256_hex, stable_context_fingerprint, BoardEvaluator, EvalFactors, EvalResult};
+use super::{
+    sha256_hex, stable_context_fingerprint, BoardEvaluator, EvalFactors, EvalResult, ScoreUnit,
+};
 use crate::eval::pattern::{
     catalog_digest, extract_features, feature, FINAL_DISC_DIFFERENTIAL_MAX, PATTERN_FEATURE_COUNT,
     PATTERN_FORMAT_VERSION, PATTERN_PHASE_COUNT,
@@ -158,6 +160,10 @@ impl TrainedEvaluator {
 }
 
 impl BoardEvaluator for TrainedEvaluator {
+    fn heuristic_score_unit(&self) -> ScoreUnit {
+        ScoreUnit::Discs
+    }
+
     fn evaluate(&self, board: &Board, color: Color) -> EvalResult {
         let score = if board.empty_cells().count_ones() == 0 {
             board.count(color) as i32 - board.count(color.opponent()) as i32
