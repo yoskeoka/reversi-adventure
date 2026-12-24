@@ -2609,6 +2609,16 @@ feature/scale/phase/score/provenance/digestを検証して失敗時fallbackし�
 artifact identityをTT contextに含め、旧trainedとcacheを共有しない。
 既存format2を新形式として読み替えたり、既存artifactを上書きしない。
 
+部分モデルを `trained-table32-partial` で使う場合、評価対象の phase にテーブルがあれば
+そのテーブルを使う。欠けていれば、その phase より後にあるテーブルのうち最初のものを使う。
+たとえば登録済み phase が 10、15、20 なら、phase 8 には 10、phase 12 には 15、
+phase 15 には 15 を使う。後続にテーブルがなければ、明示指定した既存 trained 評価器で評価する。
+選択したテーブルは、元の盤面と評価視点に適用する。
+
+この規則により、時間や計算資源に合わせて学習対象を一部の phase に絞ったモデルも実行できる。
+5 手区間の出力で同じ学習済みテーブルが複数 phase に収録されている場合は、収録された
+各 phase が自分の枠を参照する。出力に欠けた phase には同じ後続選択の規則を適用する。
+
 単体の `prepare --phase-grouping five-ply-v1` は0060節の区間学習を選択する。
 単体で省略した場合は手ごとの学習を使用し、未知の方式は拒否する。整数表は
 対象の各phaseに保存し、実行時は既存どおり手数で枠を参照する。
