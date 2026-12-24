@@ -7,7 +7,7 @@ use reversi_ai::eval::strategic::StrategicEvaluator;
 use reversi_ai::eval::strategic_profile::StrategicProfile;
 use reversi_ai::eval::table32::{phase, PartialTable32Evaluator, Table32Evaluator};
 use reversi_ai::eval::trained::TrainedEvaluator;
-use reversi_ai::eval::{BoardEvaluator, EvalResult};
+use reversi_ai::eval::{BoardEvaluator, EvalResult, PositionScore, ScoreUnit};
 use reversi_ai::explain::{observe_candidate, CandidateNext};
 use reversi_ai::search::{AnalysisScore, SearchBudget, SearchEngine, SearchOutcome, SearchResult};
 use reversi_engine::board::Board;
@@ -17,7 +17,7 @@ use reversi_engine::xot::XotList;
 use std::time::{Duration, Instant};
 
 fn usage() -> &'static str {
-    "usage: reversi-ai-cli [--evaluator strategic|novice|trained|trained-table32|trained-table32-partial] [--strategic-profile PATH] [--trained-artifact PATH] [--fallback-artifact PATH] [--opening-depth N] \
+    "usage: reversi-ai-cli [--evaluator strategic|novice|trained|trained-table32|trained-table32-partial] [--strategic-profile PATH] [--trained-artifact PATH] [--fallback-artifact PATH] [--table32-opening model|dictionary] [--opening-depth N] \
 --midgame-depth N --endgame-depth N [--exact-solver-empty-squares N] \
 [--profile strong-engine-hcap-v1] [--time-limit-ms N] [--node-limit N] [--node-limit-only N] [--unbounded-search] [--exact-cache-scope turn|game] [--trace-table32-phases] [--trace-strategic-features] (default cache scope: turn; explicit game is diagnostic only)\n\nadvisor mode: --advisor-analysis [--print-advisor-config-id | --strategic-ga-analysis-v2] --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\ndecision-move match mode: --decision-move-phases --opening-depth N --midgame-depth N --exact-solver-empty-squares N\n\nstdin/stdout protocol: position_id<TAB>64-char-board<TAB>B|W -> position_id<TAB>move|pass (advisor: JSON v2)\n\nXOT opening mode: --xot-opening [large|small]"
 }
@@ -51,6 +51,7 @@ struct CliArgs {
     strategic_profile: Option<String>,
     trained_artifact: Option<String>,
     fallback_artifact: Option<String>,
+    table32_dictionary: bool,
     config: AiConfig,
     time_limit: Duration,
     node_limit: Option<u64>,
@@ -89,6 +90,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
     let mut decision_move_phases = false;
     let mut trained_artifact = None;
     let mut fallback_artifact = None;
+    let mut table32_dictionary = None;
 
     while let Some(option) = args.next() {
         let mut value = || {
@@ -121,6 +123,13 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
             }
             "--trained-artifact" => trained_artifact = Some(value()?),
             "--fallback-artifact" => fallback_artifact = Some(value()?),
+            "--table32-opening" => {
+                table32_dictionary = Some(match value()?.as_str() {
+                    "model" => false,
+                    "dictionary" => true,
+                    _ => return Err("--table32-opening must be model or dictionary".into()),
+                });
+            }
             "--time-limit-ms" => {
                 time_limit = Duration::from_millis(parse_u64(&value()?, "--time-limit-ms")?);
                 explicit_search_limit = true;
@@ -193,6 +202,14 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
     if (evaluator == "trained-table32-partial") != fallback_artifact.is_some() {
         return Err("--fallback-artifact is required only for trained-table32-partial".into());
     }
+    if table32_dictionary.is_some()
+        && !matches!(
+            evaluator.as_str(),
+            "trained-table32" | "trained-table32-partial"
+        )
+    {
+        return Err("--table32-opening requires a table32 evaluator".into());
+    }
     if trace_table32_phases
         && (advisor_analysis
             || !matches!(
@@ -251,6 +268,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs, St
         strategic_profile,
         trained_artifact,
         fallback_artifact,
+        table32_dictionary: table32_dictionary.unwrap_or(false),
         config,
         time_limit,
         node_limit,
@@ -451,6 +469,22 @@ impl<E: BoardEvaluator> BoardEvaluator for TracedTable32<'_, E> {
     fn context_fingerprint(&self) -> u64 {
         self.evaluator.context_fingerprint()
     }
+
+    fn table32_position_score(&self, board: &Board, color: Color) -> Option<PositionScore> {
+        self.evaluator.table32_position_score(board, color)
+    }
+
+    fn heuristic_score_unit(&self) -> ScoreUnit {
+        self.evaluator.heuristic_score_unit()
+    }
+
+    fn opening_dictionary_covers_phase(&self, phase: usize) -> bool {
+        self.evaluator.opening_dictionary_covers_phase(phase)
+    }
+
+    fn opening_score(&self, board: &Board, turn: Color) -> Option<i32> {
+        self.evaluator.opening_score(board, turn)
+    }
 }
 
 fn table32_match_evaluator<'a, E: BoardEvaluator + 'a>(
@@ -497,17 +531,19 @@ fn main() -> Result<(), String> {
             )
             .map_err(|error| error.to_string())?,
         ),
-        "trained-table32" => table32_match_evaluator(
-            Table32Evaluator::from_path(
+        "trained-table32" => {
+            let mut evaluator = Table32Evaluator::from_path(
                 args.trained_artifact
                     .as_deref()
                     .expect("table32 path was validated"),
-            )?,
-            |_, board| Some(phase(board)),
-            trace,
-        ),
-        "trained-table32-partial" => table32_match_evaluator(
-            PartialTable32Evaluator::from_path(
+            )?;
+            if args.table32_dictionary {
+                evaluator = evaluator.with_opening_dictionary()?;
+            }
+            table32_match_evaluator(evaluator, |_, board| Some(phase(board)), trace)
+        }
+        "trained-table32-partial" => {
+            let mut evaluator = PartialTable32Evaluator::from_path(
                 args.trained_artifact
                     .as_deref()
                     .expect("partial path was validated"),
@@ -519,10 +555,12 @@ fn main() -> Result<(), String> {
                     )
                     .map_err(|error| error.to_string())?,
                 ),
-            )?,
-            PartialTable32Evaluator::selected_phase,
-            trace,
-        ),
+            )?;
+            if args.table32_dictionary {
+                evaluator = evaluator.with_opening_dictionary()?;
+            }
+            table32_match_evaluator(evaluator, PartialTable32Evaluator::selected_phase, trace)
+        }
         _ => unreachable!("evaluator was checked while parsing arguments"),
     };
     if args.print_advisor_config_id {
@@ -597,14 +635,21 @@ fn main() -> Result<(), String> {
                 SearchOutcome::Pass => "pass",
                 SearchOutcome::GameOver => "game_over",
             };
+            let current_value = evaluator.table32_position_score(&board, color);
             let scores = analysis
                 .scores
                 .iter()
                 .map(|score| {
                     let mut candidate = serde_json::json!({
                         "move": move_name(score.position), "value": score.value,
-                        "completed_depth": score.completed_depth, "exact": score.exact,
+                        "exact": score.exact,
                     });
+                    if current_value.is_none() || score.completed_depth != 0 {
+                        candidate["completed_depth"] = serde_json::json!(score.completed_depth);
+                    }
+                    if current_value.is_some() {
+                        candidate["unit"] = serde_json::json!(score.unit.as_str());
+                    }
                     if args.evaluator == "strategic" {
                         let observation = observe_candidate(&board, color, score.position)
                             .ok_or("Advisor returned an illegal candidate")?;
@@ -655,9 +700,16 @@ fn main() -> Result<(), String> {
             let mut response = serde_json::json!({
                 "schema_version": 2, "score_contract": reversi_ai::search::SCORE_CONTRACT, "position_id": fields[0], "board": fields[1],
                 "side": fields[2], "config_id": analysis.config_id, "outcome": outcome,
-                "completed_depth": analysis.completed_depth, "exact": analysis.exact,
-                "scores": scores,
+                "exact": analysis.exact, "scores": scores,
             });
+            if current_value.is_none() || analysis.completed_depth != 0 {
+                response["completed_depth"] = serde_json::json!(analysis.completed_depth);
+            }
+            if let Some(current) = current_value {
+                response["current_value"] = serde_json::json!({
+                    "value": current.value, "unit": current.unit.as_str(), "exact": current.exact,
+                });
+            }
             if args.strategic_ga_analysis {
                 response["selected_move"] = serde_json::json!(match analysis.outcome {
                     SearchOutcome::Move(position) => Some(move_name(position)),
@@ -713,14 +765,22 @@ fn main() -> Result<(), String> {
                 phases.load(Ordering::Relaxed)
             )
         });
+        let depth_diagnostic = if args.table32_dictionary
+            && search_result.completed_depth == 0
+            && !search_result.root_scores.is_empty()
+        {
+            String::new()
+        } else {
+            format!("\tcompleted_depth={}", search_result.completed_depth)
+        };
         eprintln!(
-            "search_diagnostic_v1\tposition_id={}\telapsed_us={}\tnodes={}\texact={}\tscore={}\tcompleted_depth={}\toutcome={}\tcache_probes={}\tcache_hits={}\tcache_stores={}{}",
+            "search_diagnostic_v1\tposition_id={}\telapsed_us={}\tnodes={}\texact={}\tscore={}{}\toutcome={}\tcache_probes={}\tcache_hits={}\tcache_stores={}{}",
             fields[0],
             decision_started.elapsed().as_micros(),
             search_result.nodes_searched,
             search_result.exact,
             search_result.score.map_or_else(|| "none".to_string(), |score| score.to_string()),
-            search_result.completed_depth,
+            depth_diagnostic,
             outcome,
             search_result.exact_cache.probes,
             search_result.exact_cache.hits,
@@ -764,6 +824,24 @@ mod tests {
     fn board_with_stones(stones: usize) -> Board {
         let flat = format!("{}{}", "B".repeat(stones), ".".repeat(64 - stones));
         board_from_flat_string(&flat).unwrap()
+    }
+
+    #[test]
+    fn table32_opening_is_explicit_and_defaults_to_the_model() {
+        let model = [
+            "--evaluator",
+            "trained-table32",
+            "--trained-artifact",
+            "model.json",
+        ];
+        assert!(!args(&model).unwrap().table32_dictionary);
+        assert!(
+            args(&[model.as_slice(), &["--table32-opening", "dictionary"]].concat())
+                .unwrap()
+                .table32_dictionary
+        );
+        assert!(args(&[model.as_slice(), &["--table32-opening", "other"]].concat()).is_err());
+        assert!(args(&["--table32-opening", "model"]).is_err());
     }
 
     #[test]

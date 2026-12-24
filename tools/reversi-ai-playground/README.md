@@ -54,6 +54,30 @@ Set `PLAYGROUND_CONFIG=/tmp/reversi-playground.json` before `make start-playgrou
 
 Each searching seat sets opening depth for decision moves 1–20, midgame depth for moves 21–60, and exact solving start at 0–16 empty squares. Human seats can select an independent Advisor. Settings change at the next game. Random uses a 32-bit seed shown in the game snapshot; specifying it repeats the game. Reconnect within 30 seconds to resume the same game. After that, start a new game.
 
+### table32
+
+Add the following entry to the local configuration and replace the paths and
+digests with those of the model files. Get each digest with `sha256sum PATH`.
+
+```json
+{
+  "table32": {
+    "artifact": "/absolute/path/to/table32-candidate-artifact.json",
+    "sha256": "<SHA-256 of the table32 artifact>",
+    "fallbackArtifact": "/absolute/path/to/trained-artifact.json",
+    "fallbackSha256": "<SHA-256 of the fallback artifact>"
+  }
+}
+```
+
+Specify both fallback fields for a partial table32 model. For a full table32 model,
+omit both. The server verifies the specified digests and loads both opening
+settings through the CLI at startup. Select **table32** as a player or Advisor
+and choose **部分モデルの通常評価** or **辞書** under **未学習の序盤評価**.
+The chosen mode applies on the next game with the configured model. The Advisor
+shows the evaluation of the current position separately from the disc count
+and shows scores with their units on legal destinations.
+
 ## Checks
 
 ```sh

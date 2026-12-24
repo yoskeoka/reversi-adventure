@@ -11,11 +11,13 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use self::endgame::{EndgameSolver, ExactCacheDiagnostics, ExactPvsDiagnostics, ExactTable};
+use self::endgame::{
+    terminal_score, EndgameSolver, ExactCacheDiagnostics, ExactPvsDiagnostics, ExactTable,
+};
 use self::negascout::Negascout;
 use self::tt::{TranspositionTable, ZobristKeys};
 use crate::config::{AiConfig, DecisionMoveConfig};
-use crate::eval::{stable_context_fingerprint, BoardEvaluator, EvalResult};
+use crate::eval::{stable_context_fingerprint, BoardEvaluator, EvalResult, ScoreUnit};
 use reversi_engine::moves;
 
 /// Search result with PV and explanation data.
@@ -25,7 +27,7 @@ pub struct SearchResult {
     pub score: Option<i32>,
     pub pv: Vec<Position>,
     pub leaf_eval: Option<EvalResult>,
-    /// Comparable root scores, available when candidate terms use all-move search.
+    /// Comparable root scores from direct opening lookup or all-move search.
     pub root_scores: Vec<AnalysisScore>,
     pub completed_depth: u8,
     pub nodes_searched: u64,
@@ -49,6 +51,7 @@ pub struct AnalysisScore {
     pub value: i32,
     /// The root-only term included in value. Exact scores have zero adjustment.
     pub adjustment: i32,
+    pub unit: ScoreUnit,
     pub completed_depth: u8,
     pub exact: bool,
 }
@@ -181,6 +184,50 @@ fn tt_context(fingerprint: u64, compare_candidates: bool) -> u64 {
     }
 }
 
+fn opening_candidates<E: BoardEvaluator + ?Sized>(
+    board: &Board,
+    color: Color,
+    evaluator: &E,
+    budget: &SearchBudget,
+) -> Option<(AnalysisScore, Vec<AnalysisScore>)> {
+    let child_phase = (board.occupied().count_ones() + 1).saturating_sub(4) as usize;
+    if !evaluator.opening_dictionary_covers_phase(child_phase) {
+        return None;
+    }
+    let mut scores = Vec::new();
+    for candidate in moves::generated_moves(board, color) {
+        if budget.interrupted(0) {
+            return None;
+        }
+        let child = moves::make_move_with_flips(board, color, candidate.position, candidate.flips);
+        // A missing nonterminal value discards the entire comparison.
+        let (value, exact) = if moves::has_legal_move(&child, color.opponent()) {
+            (-evaluator.opening_score(&child, color.opponent())?, false)
+        } else if moves::has_legal_move(&child, color) {
+            (evaluator.opening_score(&child, color)?, false)
+        } else {
+            (terminal_score(&child, color), true)
+        };
+        scores.push(AnalysisScore {
+            position: candidate.position,
+            value,
+            adjustment: 0,
+            unit: ScoreUnit::Discs,
+            completed_depth: 0,
+            exact,
+        });
+    }
+    if budget.interrupted_after_completion() {
+        return None;
+    }
+    let selected = scores.iter().max_by_key(candidate_preference)?.clone();
+    Some((selected, scores))
+}
+
+fn candidate_preference(score: &&AnalysisScore) -> (i32, std::cmp::Reverse<u8>) {
+    (score.value, std::cmp::Reverse(score.position.bit_index()))
+}
+
 impl SearchEngine {
     /// Return the exact identity emitted by advisor analysis for these settings.
     pub fn advisor_config_id<E: BoardEvaluator + ?Sized>(
@@ -251,6 +298,16 @@ impl SearchEngine {
                 config_id,
             });
         }
+        if let Some((selected, scores)) = opening_candidates(board, color, evaluator, budget) {
+            return Ok(AnalysisResult {
+                outcome: SearchOutcome::Move(selected.position),
+                completed_depth: 0,
+                exact: scores.iter().all(|score| score.exact),
+                scores,
+                nodes_searched: 0,
+                config_id,
+            });
+        }
         let (completed_depth, scores, nodes_searched) = if exact_search {
             let mut nodes = 0;
             let mut solver = EndgameSolver::new(&self.zobrist, &mut self.exact_table, &mut nodes);
@@ -274,7 +331,7 @@ impl SearchEngine {
         let selected = if compare_candidates {
             scores
                 .iter()
-                .max_by_key(|score| (score.value, std::cmp::Reverse(score.position.bit_index())))
+                .max_by_key(candidate_preference)
                 .expect("at least one candidate in completed analysis")
         } else {
             &scores[0]
@@ -334,6 +391,22 @@ impl SearchEngine {
                 self.exact_table.clear();
             }
             self.context_fingerprint = Some(context_fingerprint);
+        }
+
+        if let Some((selected, scores)) = opening_candidates(board, color, evaluator, budget) {
+            return SearchResult {
+                outcome: SearchOutcome::Move(selected.position),
+                score: Some(selected.value),
+                pv: Vec::new(),
+                leaf_eval: None,
+                exact: scores.iter().all(|score| score.exact),
+                root_scores: scores,
+                completed_depth: 0,
+                nodes_searched: 0,
+                elapsed: started.elapsed(),
+                exact_pvs: ExactPvsDiagnostics::default(),
+                exact_cache: ExactCacheDiagnostics::default(),
+            };
         }
 
         let stone_count = board.count(Color::Black) + board.count(Color::White);

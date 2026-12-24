@@ -125,3 +125,20 @@ producer and search regime; the UI must not compare different scales.
 Each project AI seat owns a persistent `reversi-ai-cli` process with fixed server-generated arguments and a bounded response deadline. The server verifies the CLI digest before games and validates the artifact digest before trained games. It hashes the configured oracle executable and data tree at startup and before games. The external oracle runs only from a server-configured executable and data directory outside the checkout, with GTP `genmove` and `play` synchronization. Oracle is absent from Rust/GDExtension/release dependencies. No browser value is a command, executable path, artifact path, or argument fragment.
 
 The UI shows seat names and settings, legal destinations, last move, turn, score, thinking, pass, result, and errors. One screen supports human vs human, human vs AI, and AI vs AI. The server is authoritative; visualizer board styling may inspire the display, but its replay validation does not determine live game legality.
+
+### table32 プロファイル
+
+ローカル設定で table32 モデルと必要な代替評価器を指定し、起動時検証に
+成功した場合に table32 をプレイヤーと Advisor の候補に追加する。
+各設定で同じモデルのまま `model` または `dictionary` を選べる。
+方式とモデルはセッション開始時に固定する。table32 Advisor は CLI の
+現在局面の評価を盤上の実石数とは別に表示し、合法候補の値にも対応する
+単位を表示する。辞書の採点元、版、レベル、digest は CLI 応答と
+Playground の catalog、snapshot、画面に含めない。
+
+設定の `table32` にはモデルの絶対パス `artifact` と期待するファイル
+SHA-256 `sha256` を指定する。部分モデルには代替評価器の
+`fallbackArtifact` と `fallbackSha256` も指定する。起動時にモデルを
+検証し、CLI の `--table32-opening model|dictionary` へ選択を渡す。
+セッションのプレイヤーと Advisor の設定には `table32Opening` を使い、
+省略時の方式は `model` とする。

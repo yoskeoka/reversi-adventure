@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -554,4 +555,96 @@ test('a closed session late query completion cannot affect a replacement or publ
   assert.equal(old.session.revision, 0);
   assert.equal(old.messages.length, messageCount);
   assert.deepEqual(replacement.session.snapshot().thinkingTimeMs, { B: 0, W: 0 });
+});
+
+const table32Settings = { ...strategic, id: 'table32' };
+
+test('startup registers table32 only after validating artifacts and both opening modes', t => {
+  const local = xotFixture(t, `
+    const args = process.argv.slice(2);
+    const flag = key => args[args.indexOf(key) + 1];
+    if (!args.includes('--advisor-analysis') || !args.includes('--print-advisor-config-id') ||
+        flag('--evaluator') !== 'trained-table32-partial' ||
+        !flag('--trained-artifact').endsWith('/partial.json') ||
+        !flag('--fallback-artifact').endsWith('/fallback.json') ||
+        !['model', 'dictionary'].includes(flag('--table32-opening'))) process.exit(2);
+    console.log('project-ai-advisor-v2:0123456789abcdef');
+  `);
+  const artifact = join(local.repoRoot, 'partial.json');
+  const fallbackArtifact = join(local.repoRoot, 'fallback.json');
+  const partial = JSON.stringify({ phases: [15] });
+  const fallback = JSON.stringify({ evaluator: 'trained' });
+  writeFileSync(artifact, partial);
+  writeFileSync(fallbackArtifact, fallback);
+  const sha256 = createHash('sha256').update(partial).digest('hex');
+  const fallbackSha256 = createHash('sha256').update(fallback).digest('hex');
+  const setup = { cli: local.cli, repoRoot: local.repoRoot, table32: { artifact, sha256, fallbackArtifact, fallbackSha256 } };
+  const table32 = config => catalog(config).players.find(player => player.id === 'table32');
+  assert.equal(table32(verifyConfig({ cli: local.cli })).available, false);
+  assert.deepEqual(table32(verifyConfig(setup)), { id: 'table32', label: 'table32', available: true, reason: null });
+  assert.throws(() => verifyConfig({ ...setup, table32: { ...setup.table32, sha256: '0'.repeat(64) } }), /artifact digest mismatch/);
+  assert.throws(() => verifyConfig({ ...setup, table32: { ...setup.table32, fallbackSha256: undefined } }), /fallback artifact digest mismatch/);
+  assert.throws(() => verifyConfig({ ...setup, table32: { artifact, sha256 } }), /model failed CLI validation/);
+
+  const white = { ...human, advisor: { ...table32Settings, table32Opening: 'dictionary' } };
+  const session = new Session({ black: table32Settings, white }, setup, () => {});
+  assert.equal(session.snapshot().black.table32Opening, 'model');
+  assert.equal(session.snapshot().white.advisor.table32Opening, 'dictionary');
+  assert.throws(() => new Session({ black: { ...table32Settings, table32Opening: 'other' }, white }, setup, () => {}), /invalid table32 opening mode/);
+  assert.throws(() => new Session({ black: human, white }, config, () => {}), /table32 artifact is unavailable/);
+  writeFileSync(fallbackArtifact, 'changed');
+  assert.throws(() => session.open(), /fallback artifact digest mismatch/);
+});
+
+test('table32 Advisor validates whole candidate sets and projects only scores and units', async t => {
+  async function analyze(change, { mode = 'dictionary', board = INITIAL_BOARD } = {}) {
+    const black = { ...human, advisor: { ...table32Settings, table32Opening: mode } };
+    const session = new Session({ black, white: human }, { ...config, table32: {} }, () => {});
+    session.board = board;
+    session.advisorConfigIds.B = 'project-ai-advisor-v2:0123456789abcdef';
+    const scores = legalMoves(board, 'B').map(move => ({ move, value: 2, exact: false, unit: 'disc_margin' }));
+    session.advisorProcesses.B = { command: async () => JSON.stringify(change({
+      schema_version: 2, score_contract: 'winner-empty-v1', position_id: `${session.sessionId}:0:advisor`, board,
+      side: 'B', config_id: session.advisorConfigIds.B, outcome: 'move', exact: false, scores,
+      current_value: { value: -4, exact: false, unit: 'disc_margin' }
+    })), close() {} };
+    session.beginAdvisor();
+    await new Promise(resolve => setImmediate(resolve));
+    const result = session.snapshot().advisor;
+    session.close();
+    return result;
+  }
+
+  await t.test('lookup and normal search retain their units', async () => {
+    const lookedUp = await analyze(result => result);
+    assert.equal(lookedUp.error, null);
+    assert.deepEqual(lookedUp.currentValue, { value: -4, exact: false, unit: 'disc_margin' });
+    assert.deepEqual(lookedUp.scores[0], { move: 'd3', value: 2, exact: false, unit: 'disc_margin' });
+    const searched = await analyze(result => ({
+      ...result, completed_depth: 2,
+      scores: result.scores.map(score => ({ ...score, completed_depth: 2, unit: 'evaluation_points' }))
+    }), { mode: 'model' });
+    assert.equal(searched.error, null);
+    assert.equal(searched.scores[0].unit, 'evaluation_points');
+  });
+  await t.test('rejects wrong settings, current evaluation, or mixed search and lookup', async () => {
+    assert.match((await analyze(result => result, { mode: 'model' })).error, /invalid Advisor response/);
+    assert.match((await analyze(result => ({ ...result, current_value: { ...result.current_value, unit: 'other' } }))).error,
+      /invalid table32 current evaluation/);
+    assert.match((await analyze(result => ({ ...result, config_id: 'other' }))).error, /invalid Advisor response/);
+    assert.match((await analyze(result => {
+      result.scores[0].completed_depth = 2;
+      return result;
+    })).error, /invalid table32 Advisor score/);
+  });
+  await t.test('accepts the exact margin only for a verified terminal child', async () => {
+    const board = 'BW' + '.'.repeat(62);
+    const exactResult = result => ({
+      ...result, exact: true, scores: result.scores.map(score => ({ ...score, value: 64, exact: true }))
+    });
+    const terminal = await analyze(exactResult, { board });
+    assert.equal(terminal.error, null);
+    assert.deepEqual(terminal.scores, [{ move: 'c1', value: 64, exact: true, unit: 'disc_margin' }]);
+    assert.match((await analyze(exactResult)).error, /invalid table32 Advisor score/);
+  });
 });

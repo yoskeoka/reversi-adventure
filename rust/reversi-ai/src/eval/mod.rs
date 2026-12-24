@@ -1,4 +1,5 @@
 pub mod novice;
+mod opening_dictionary;
 pub mod pattern;
 pub mod strategic;
 pub mod strategic_features;
@@ -82,11 +83,54 @@ pub struct EvalResult {
     pub factors: EvalFactors,
 }
 
+/// Unit of an evaluated or solved position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScoreUnit {
+    Discs,
+    EvaluationPoints,
+}
+
+impl ScoreUnit {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Discs => "disc_margin",
+            Self::EvaluationPoints => "evaluation_points",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PositionScore {
+    pub value: i32,
+    pub unit: ScoreUnit,
+    pub exact: bool,
+}
+
 /// Pluggable board evaluation strategy.
 pub trait BoardEvaluator: Send + Sync {
     /// Evaluate the board from the perspective of `color`.
     /// Positive score = good for `color`.
     fn evaluate(&self, board: &Board, color: Color) -> EvalResult;
+
+    /// Current-position score for a table32 Advisor, independent of its search.
+    fn table32_position_score(&self, _board: &Board, _color: Color) -> Option<PositionScore> {
+        None
+    }
+
+    /// Whether an embedded opening lookup is enabled for this unlearned phase.
+    fn opening_dictionary_covers_phase(&self, _phase: usize) -> bool {
+        false
+    }
+
+    /// Retrieve an opening value from the position's next player's perspective.
+    fn opening_score(&self, _board: &Board, _turn: Color) -> Option<i32> {
+        None
+    }
+
+    /// Score unit used by ordinary heuristic search.
+    fn heuristic_score_unit(&self) -> ScoreUnit {
+        ScoreUnit::EvaluationPoints
+    }
 
     /// Whether the current root phase uses move-dependent scoring.
     fn has_candidate_terms(&self, _board: &Board) -> bool {

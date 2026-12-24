@@ -9,9 +9,12 @@ import { loadLocalConfig } from './config.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
 const checkout = realpathSync(repoRoot);
-function external(path) {
+function absolutePath(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) throw new Error('configured artifact/oracle path must be absolute');
-  const real = realpathSync(path);
+  return realpathSync(path);
+}
+function external(path) {
+  const real = absolutePath(path);
   if (real === checkout || real.startsWith(checkout + sep)) throw new Error('artifact/oracle path must be outside checkout');
   return real;
 }
@@ -26,11 +29,19 @@ function optional(name, create) {
 }
 const config = verifyConfig({ repoRoot, unavailable,
   cli: realpathSync(process.env.PLAYGROUND_CLI ?? resolve(repoRoot, 'target/release/reversi-ai-cli')),
-  trained: null, oracle: null });
+  trained: null, table32: null, oracle: null });
 config.trained = local.trained?.artifact ? optional('trained', () => {
   const artifact = external(local.trained.artifact);
   return { ...verifyConfig({ cli: config.cli, trained: { artifact } }).trained, demo: local.trained.demo === true };
 }) : null;
+config.table32 = local.table32 === undefined ? null : optional('table32', () => {
+  const { artifact, sha256, fallbackArtifact, fallbackSha256 } = local.table32;
+  return verifyConfig({ cli: config.cli, repoRoot, table32: {
+    artifact: absolutePath(artifact), sha256,
+    fallbackArtifact: fallbackArtifact === undefined ? undefined : absolutePath(fallbackArtifact),
+    fallbackSha256
+  } }).table32;
+});
 config.oracle = local.oracle?.binary && local.oracle?.dataDir ? optional('oracle', () => {
   const binary = external(local.oracle.binary), dataDir = external(local.oracle.dataDir);
   accessSync(binary, constants.X_OK);
