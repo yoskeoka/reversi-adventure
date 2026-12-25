@@ -162,7 +162,9 @@ def prepare(root, args, config, baseline, candidate, candidate_commit, producer,
     limits = {**st.LIMITS, "wall_seconds": args.max_wall_seconds,
               "producer_rss_kib": args.producer_rss_kib, "child_rss_kib": args.child_rss_kib,
               "training_steps_per_phase": config["max_steps"], "export_proposals_per_phase": config["max_proposals"]}
-    st.require(all(type(value) is int and value > 0 for value in limits.values()),
+    st.require(all((name == "wall_seconds" and value is None
+                    and getattr(args, "background_training", False))
+                   or (type(value) is int and value > 0) for name, value in limits.items()),
                "invalid explicit resource budget")
     limits.update(games=len(games), early_labels=0, preflight_decisions=0, oracle_queries=0, matches=0)
     manifest = {"version": st.VERSION, "score_contract": training.SCORE_CONTRACT,

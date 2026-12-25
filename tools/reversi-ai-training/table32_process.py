@@ -5,6 +5,7 @@ import fcntl
 import ctypes
 import math
 import os
+import shutil
 import signal
 import sys
 import time
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import table32_store as st
 from progress_time import format_elapsed
+from table32_verify import verify_attempts
 
 
 def progress_line(phase, unit, completed, total, elapsed, status):
@@ -112,7 +114,8 @@ def _failure(attempt, provenance, error):
 
 
 def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, extend=False,
-              attempt_wall_seconds=None, attempt_rss_limits=None, format_progress=None):
+              attempt_wall_seconds=None, attempt_rss_limits=None, min_free_bytes=None,
+              format_progress=None):
     root = Path(root)
     if format_progress is None:
         def format_progress(context, elapsed, status):
@@ -125,6 +128,10 @@ def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, ext
                (type(attempt_wall_seconds) is int and attempt_wall_seconds >= 0),
                "attempt-wall-seconds must be a nonnegative integer")
     resource_limits = manifest["limits"]
+    st.require(resource_limits["wall_seconds"] is not None or attempt_wall_seconds == 0,
+               "unbounded root requires an explicit unbounded attempt")
+    st.require(min_free_bytes is None or (type(min_free_bytes) is int and min_free_bytes > 0),
+               "minimum free bytes must be a positive integer")
     if attempt_rss_limits is not None:
         st.require(isinstance(attempt_rss_limits, dict)
                    and set(attempt_rss_limits) <= {"producer_rss_kib", "child_rss_kib"}
@@ -138,22 +145,15 @@ def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, ext
         lock.close()
         raise ValueError("another table32 invocation owns this run root")
     try:
+        monitor_disk = resource_limits["wall_seconds"] is None or min_free_bytes is not None
+        lowest_free = shutil.disk_usage(root).free if monitor_disk else None
+        st.require(min_free_bytes is None or lowest_free >= min_free_bytes,
+                   "insufficient free disk capacity")
         attempts = root / "attempts"
         attempts.mkdir(exist_ok=True)
+        st.sync_directory(root)
+        charged = verify_attempts(root, manifest)
         prior = sorted(attempts.glob("[0-9]*"))
-        charged = 0
-        for path in prior:
-            budget = st.read(path / "budget.json")["charged_seconds"]
-            st.require(type(budget) in (int, float) and math.isfinite(budget) and budget >= 0,
-                       "invalid persisted attempt budget")
-            completion_path = path / "completion.json"
-            if completion_path.is_file():
-                completion = st.read(completion_path)
-                st.require(completion == st.seal(completion)
-                           and completion["manifest_digest"] == st.digest(manifest)
-                           and completion["charged_seconds"] == budget,
-                           "attempt completion/budget identity mismatch")
-            charged += budget
         if attempt_wall_seconds is None:
             remaining = manifest["limits"]["wall_seconds"] - charged
             st.require(remaining > 0, "cumulative execution budget exhausted")
@@ -164,31 +164,73 @@ def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, ext
         def charge(seconds):
             return min(remaining, seconds) if remaining is not None else seconds
         attempt = attempts / f"{len(prior):04d}"
-        attempt.mkdir()
         provenance = {"manifest_digest": st.digest(manifest),
                       "execution_commit": manifest["producer_commit"],
                       "effective_settings": manifest["settings"],
                       "resource_limits": manifest["limits"],
                       "resume_from": resume_from, "extend_to_200": extend,
-                      "progress_every": progress_every, "prior_charged_seconds": charged}
+                      "progress_every": progress_every, "prior_charged_seconds": charged,
+                      "attempt_schema": 2, "attempt": attempt.name}
         if attempt_wall_seconds is not None:
             provenance["attempt_wall_seconds"] = attempt_wall_seconds
         if attempt_rss_limits is not None:
             provenance["attempt_rss_limits"] = attempt_rss_limits
-        st.atomic(attempt / "provenance.json", provenance, once=True)
-        st.atomic(attempt / "progress.json", {"phase": "input-verification", "unit": "start"})
+        if min_free_bytes is not None:
+            provenance["min_free_bytes"] = min_free_bytes
+        provenance["provenance_digest"] = st.digest(provenance)
+
+        def save_budget(directory, seconds, **timing):
+            st.atomic(directory / "budget.json", st.seal({"charged_seconds": seconds,
+                "provenance_digest": provenance["provenance_digest"], **timing}))
+
+        # A numbered attempt is visible only after all three initial records exist.
+        # Under the root lock, any leftover staging directory predates the worker.
+        staging = attempts / ".preparing-attempt"
+        if staging.exists():
+            shutil.rmtree(staging)
         # Reserve the first accounting interval before executing.  The worker
         # parent-death guard ends the process group if the supervisor is lost;
         # the final reserved interval remains charged on an ungraceful exit.
-        st.atomic(attempt / "budget.json", {"charged_seconds": charge(1)})
+        reserved = charge(1)
+        staging.mkdir()
+        try:
+            st.atomic(staging / "provenance.json", provenance, once=True)
+            st.atomic(staging / "progress.json", {"phase": "input-verification", "unit": "start"})
+            save_budget(staging, reserved)
+            staging.rename(attempt)
+            st.sync_directory(attempts)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
         started = time.monotonic()
+        peak = {"producer_rss_kib": 0, "children_rss_kib": 0}
+        incomplete_samples = 0
+
+        def finalize(status, reason, elapsed):
+            charged_attempt = charge(math.ceil(elapsed))
+            disk = {"lowest_disk_free_bytes": lowest_free} if monitor_disk else {}
+            st.atomic(attempt / "completion.json", st.seal({**provenance, **disk,
+                "status": "complete" if status == 0 and reason is None else "failed",
+                "exit_status": status, "reason": reason, "charged_seconds": charged_attempt,
+                "elapsed_seconds": elapsed, "peak_resources": peak,
+                "rss_incomplete_samples": incomplete_samples}), once=True)
+            # The sealed completion is authoritative across a crash before this
+            # final mirror replaces the reservation.
+            save_budget(attempt, charged_attempt, elapsed_seconds=elapsed)
+
         parent = os.getpid()
-        pid = os.fork()
+        try:
+            pid = os.fork()
+        except OSError as error:
+            st.atomic(attempt / "failure.json", _failure(attempt, provenance, error), once=True)
+            finalize(None, str(error), time.monotonic() - started)
+            raise
         if pid == 0:
-            lock.close()
             try:
                 os.setsid()
                 _parent_death_guard(parent)
+                # Keep the inherited lock until this worker exits, including
+                # when its supervisor has been killed.
                 worker(attempt)
             except BaseException as error:
                 st.atomic(attempt / "failure.json", _failure(attempt, provenance, error), once=True)
@@ -199,21 +241,24 @@ def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, ext
             raise KeyboardInterrupt(f"cancelled by signal {signum}")
         for signum in (signal.SIGINT, signal.SIGTERM):
             previous[signum] = signal.signal(signum, cancel)
-        peak = {"producer_rss_kib": 0, "children_rss_kib": 0}
         failure = None
         failure_error = None
         status = None
         next_heartbeat = 60.0
-        incomplete_samples = 0
         try:
             while True:
                 done, status = os.waitpid(pid, os.WNOHANG)
                 if done:
                     break
                 elapsed = time.monotonic() - started
-                st.atomic(attempt / "budget.json", {
-                    "charged_seconds": charge(math.ceil(elapsed + 1))})
+                next_reservation = charge(math.ceil(elapsed + 1))
+                if next_reservation != reserved:
+                    save_budget(attempt, next_reservation)
+                    reserved = next_reservation
                 metrics = process_resources(pid, pid)
+                if monitor_disk:
+                    metrics["disk_free_bytes"] = shutil.disk_usage(root).free
+                    lowest_free = min(lowest_free, metrics["disk_free_bytes"])
                 if metrics["unavailable"]:
                     incomplete_samples += 1
                 for name in peak:
@@ -236,6 +281,8 @@ def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, ext
                            "producer RSS budget exceeded")
                 st.require(metrics["children_rss_kib"] <= resource_limits["child_rss_kib"],
                            "child process group RSS budget exceeded")
+                st.require(min_free_bytes is None or metrics["disk_free_bytes"] >= min_free_bytes,
+                           "insufficient free disk capacity")
                 time.sleep(0.2)
         except BaseException as error:
             failure = str(error)
@@ -248,18 +295,11 @@ def supervise(root, manifest, worker, *, progress_every=1, resume_from=None, ext
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
         elapsed = time.monotonic() - started
-        charged_attempt = charge(math.ceil(elapsed))
-        st.atomic(attempt / "budget.json", {"charged_seconds": charged_attempt,
-                                             "elapsed_seconds": elapsed})
         if (status != 0 or failure_error is not None) and not (attempt / "failure.json").exists():
             st.atomic(attempt / "failure.json", _failure(
                 attempt, provenance, failure_error if failure_error is not None
                 else RuntimeError(f"worker exited with status {status}")), once=True)
-        st.atomic(attempt / "completion.json", st.seal({**provenance,
-            "status": "complete" if status == 0 and failure is None else "failed",
-            "exit_status": status, "reason": failure, "charged_seconds": charged_attempt,
-            "elapsed_seconds": elapsed, "peak_resources": peak,
-            "rss_incomplete_samples": incomplete_samples}), once=True)
+        finalize(status, failure, elapsed)
         context=st.read(attempt/"progress.json")
         succeeded=status==0 and failure is None
         print(format_progress(context, elapsed, "complete" if succeeded else "failed"),

@@ -18,6 +18,7 @@ import table32_scale as scale
 import table32_store as st
 import table32_verify as verifier
 import training
+import train_table32 as background
 from test_table32_cycle import Providers
 
 
@@ -125,6 +126,67 @@ class ScaleTests(unittest.TestCase):
             matches.append((set(opening["canonical_key"] for opening in opening_plan),
                             st.read(path.with_name("candidate-artifact.json"))["weights"], report["matches"]))
         return matches
+
+    def test_background_cli_grows_beyond_initial_plan_and_verifies_two_candidates(self):
+        self.config.update(phase_start=10, phase_end=59)
+        self.config["rounds"] = [round_settings(1, [
+            shard(split, seed, 10) for split, seed in zip(SPLITS, (100, 104, 108))
+        ])]
+        config = self.base / "background.json"
+        st.atomic(config, self.config)
+        provider = FixtureSearch()
+
+        def supervise(root, manifest, worker, **kwargs):
+            self.assertEqual(kwargs["attempt_wall_seconds"], 0)
+            attempt = root / "fixture-attempt"
+            attempt.mkdir(exist_ok=True)
+            worker(attempt)
+
+        played = []
+
+        def paired(driver, pins, partial):
+            self.assertTrue(partial)
+            def choose(kind, identifier, board, side, settings):
+                played.append(identifier)
+                settings = {**settings, "time_limit_ms": None, "node_limit": None}
+                row = provider.choose(kind, identifier, board, side, settings)
+                pin = pins[kind]
+                row["raw"].update(pins_before=pin, pins_after=pin)
+                if not row.get("forced_pass"):
+                    row["raw"]["argv"] = players.player_argv(
+                        pin["executable"]["path"], pin["artifact"]["path"], settings,
+                        "trained-table32-partial", pin["fallback"]["path"])
+                return row
+            return choose
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch("table32_process.supervise", side_effect=supervise), \
+             mock.patch.object(table32, "production_providers", side_effect=provider.providers), \
+             mock.patch.object(players, "paired_candidate_provider", side_effect=paired), \
+             mock.patch.object(table32, "clean_commit", return_value="a" * 40), \
+             mock.patch.object(background.os, "getpriority", return_value=10), \
+             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            base_argv = ["--run-root", str(self.root)]
+            self.assertEqual(background.main([*base_argv, "--config", str(config), "--target-mse", "0",
+                                              "--additional-games", "1", "--match-pairs", "1"]), 0, stderr.getvalue()[-2500:])
+            self.assertEqual(background.main(base_argv), 0)
+            self.assertEqual(background.main([*base_argv, "--target-mse", "1"]), 2)
+
+        manifest = scale.load(self.root)
+        self.assertIsNone(manifest["limits"]["wall_seconds"])
+        result = self.verify()
+        self.assertEqual(result["outcome"], "game-budget")
+        self.assertEqual(len(result["rounds"]), 2)
+        first, second = result["rounds"]
+        self.assertEqual(first["match"]["outcome"], "no-previous-candidate")
+        self.assertEqual(second["match"]["games"], 2)
+        self.assertTrue(first["offline_receipt"]["path"].endswith("offline-verification.receipt.json"))
+        self.assertTrue(played)
+        self.assertIn("train_rows_seen=", stdout.getvalue())
+        self.assertIn("win_rate_gap_pp=", stdout.getvalue())
+        allocations = [st.read(path)["value"] for path in sorted((self.root / "units").glob("*.json"))
+                       if "-allocation" in st.read(path)["unit"]]
+        self.assertEqual([(entry["seed_start"], entry["seed_end"]) for entry in allocations], [(109, 110)])
 
     def test_resume_reuses_shards_and_replays_same_matches(self):
         self.config["phase_end"] = 59

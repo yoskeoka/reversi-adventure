@@ -13,23 +13,26 @@ import table32
 import table32_combine as combine
 import table32_inputs as inputs
 import table32_model as model
+import table32_players as players
 import table32_store as st
 import training
 from test_table32_cycle import Providers
 
 
 class CombineTests(unittest.TestCase):
-    def source(self, root, phases, outcome="training-complete", fixed_zero=False):
+    def source(self, root, phases, outcome="training-complete", fixed_zero=False, extra_manifest=None):
         root.mkdir()
         manifest = {"version": st.VERSION, "score_contract": training.SCORE_CONTRACT,
                     "catalog_digest": model.CATALOG_DIGEST, "input_kind": "production",
                     "seed": 4, "producer_commit": "a" * 40, "snapshot_digest": "b" * 64,
                     "baseline": {"path": "/fixture/baseline", "sha256": st.BASELINE_SHA},
                     "settings": {"target_phases": phases}, "generation_plan": [], "historical": {}}
+        if extra_manifest is not None:
+            manifest.update(extra_manifest)
         if fixed_zero:
             manifest["settings"]["opening_coverage"] = {"version": "opening-coverage-v1"}
         provenance = {"source_kind": "project-owned", "trainer_version": model.TRAINER,
-                      "optimizer": model.OPTIMIZER, "seed": 4,
+                      "optimizer": model.OPTIMIZER, "seed": manifest["seed"],
                       "producer_commit": "a" * 40, "input_manifest_digest": st.digest(manifest)}
         artifact = model.make_partial_artifact({p: {} for p in phases}, provenance)
         st.atomic(root / "manifest.json", manifest)
@@ -47,6 +50,95 @@ class CombineTests(unittest.TestCase):
         st.atomic(root / "offline-verification.receipt.json", st.seal({"report_digest": st.digest(report),
                   "manifest_digest": st.digest(manifest), "prefix_digest": report["completed_prefix_digest"]}))
         return manifest, artifact
+
+    def test_background_comparison_resumes_pairs_and_verifies_player_pins(self):
+        with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stderr(io.StringIO()):
+            base = Path(temp)
+            executable, fallback = base / "cli", base / "s0.json"
+            executable.write_text("test executable")
+            fallback.write_text("test baseline")
+            pins = {"executable": st.pin(executable), "fallback": st.pin(fallback)}
+            phases = list(range(10, 60))
+            manifests = {"baseline": pins["fallback"], "candidate_executable": pins["executable"],
+                         "candidate_source_commit": "e" * 40, "limits": st.LIMITS,
+                         "settings": {"target_phases": phases, "time_limit_ms": None,
+                                      "node_limit": None, "decision_timeout_seconds": None}}
+            candidate_root, previous_root = base / "current", base / "previous"
+            self.source(candidate_root, phases, extra_manifest={**manifests, "seed": 5})
+            self.source(previous_root, phases, extra_manifest=manifests)
+            artifacts = {"candidate": st.pin(candidate_root / "candidate-artifact.json"),
+                         "baseline": st.pin(previous_root / "candidate-artifact.json")}
+            provider = Providers()
+            first_opening = table32.opening_plan(9, set(), prefix_min=10, prefix_max=55, pairs=1)[0]
+            kwargs = {"seed": 9, "pairs": 2, "depth": 4, "exact_empty": 0,
+                      "forbidden": {first_opening["canonical_key"]}}
+            interrupt = True
+
+            def choose(player, identifier, board, side, config):
+                nonlocal interrupt
+                if interrupt and identifier == "match-001-004":
+                    interrupt = False
+                    raise KeyboardInterrupt("fixture interruption")
+                value = provider.choose(player, identifier, board, side, config)
+                expected_pins = {**pins, "artifact": artifacts[player]}
+                value["raw"].update(pins_before=expected_pins, pins_after=expected_pins)
+                if not value.get("forced_pass"):
+                    value["raw"]["argv"] = players.player_argv(
+                        str(executable), artifacts[player]["path"],
+                        {**config, "time_limit_ms": None, "node_limit": None},
+                        "trained-table32-partial", str(fallback))
+                return value
+
+            output = io.StringIO()
+            with (mock.patch.object(st, "BASELINE_SHA", pins["fallback"]["sha256"]),
+                  mock.patch.object(table32, "source_hashes", return_value=table32.source_hashes()),
+                  contextlib.redirect_stdout(output)):
+                initial = combine.compare_background(base / "initial", previous_root, None, **kwargs)
+                self.assertEqual((initial["outcome"], initial["games"]), ("no-previous-candidate", 0))
+                root = base / "comparison"
+                with self.assertRaises(KeyboardInterrupt):
+                    combine.compare_background(root, candidate_root, previous_root, **kwargs,
+                        providers=(choose, provider.solve))
+                with self.assertRaises(table32.MissingUnit):
+                    combine.compare_background(root, candidate_root, previous_root, **kwargs, execute=False)
+                self.assertTrue(any(identifier.startswith("match-000-") for _, identifier in provider.calls))
+                self.assertIn(("baseline", "match-001-000"), provider.calls)
+                provider.calls.clear()
+                report = combine.compare_background(root, candidate_root, previous_root, **kwargs,
+                    providers=(choose, provider.solve))
+                self.assertFalse(any(identifier.startswith("match-000-") for _, identifier in provider.calls))
+                self.assertEqual(report["games"], 4)
+                self.assertEqual([game["candidate_seat"] for game in report["matches"]], ["B", "W", "B", "W"])
+                self.assertEqual(report["matches"][0]["opening_key"], report["matches"][1]["opening_key"])
+                self.assertNotIn(first_opening["canonical_key"], {opening["canonical_key"] for opening in report["openings"]})
+                stats = report["comparison_result"]
+                self.assertEqual(stats["wins"], stats["losses"])
+                self.assertEqual((stats["win_rate_gap_pp"], stats["score_rate"]), (0.0, .5))
+                self.assertEqual(stats["paired_uncertainty"]["pairs"], 2)
+                self.assertGreater(report["match_exposure_keys"]["count"], 4)
+                self.assertIn("win_rate_gap_pp=0.000 score_rate=50.000%", output.getvalue())
+                with mock.patch("subprocess.Popen", side_effect=AssertionError("offline subprocess")):
+                    self.assertEqual(combine.verify(root, quiet=True), report)
+                    self.assertEqual(combine.compare_background(root, candidate_root, previous_root,
+                                                                **kwargs, execute=False), report)
+                    error = table32.OpeningPoolExhausted("independent match opening pool exhausted")
+                    with mock.patch.object(table32, "opening_plan", side_effect=error):
+                        shortage = combine.compare_background(base / "shortage", candidate_root,
+                                                               previous_root, **kwargs)
+                        self.assertEqual(shortage["outcome"], "opening-pool-exhausted")
+                        self.assertEqual(shortage["failure"]["reason"], str(error))
+                        self.assertEqual(combine.verify(base / "shortage", quiet=True), shortage)
+                executable.write_text("changed executable")
+                with self.assertRaisesRegex(training.TrainingError, "input digest changed"):
+                    combine.verify(root, quiet=True)
+
+    def test_paired_results_measure_both_win_rates_and_correlated_scores(self):
+        stats = combine.paired_results([{"points": point} for point in (1, 0, 1, .5)])
+        self.assertEqual((stats["wins"], stats["draws"], stats["losses"]), (2, 1, 1))
+        self.assertEqual((stats["candidate_win_rate"], stats["previous_win_rate"]), (.5, .25))
+        self.assertEqual((stats["win_rate_gap_pp"], stats["score_rate_gap_pp"]), (25, 12.5))
+        self.assertAlmostEqual(stats["paired_uncertainty"]["score_rate_standard_error_pp"], 12.5)
+        self.assertAlmostEqual(stats["paired_uncertainty"]["win_rate_gap_standard_error_pp"], 25)
 
     def test_fixed_zero_provenance_survives_combination_and_rejects_tampering(self):
         with tempfile.TemporaryDirectory() as temp:

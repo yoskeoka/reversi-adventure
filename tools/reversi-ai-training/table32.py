@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -436,6 +437,10 @@ def phase_precision_metrics(rows, floats, integers):
                 "export_rate": clipped_export / count if count else None}}
 
 
+class OpeningPoolExhausted(ValueError):
+    pass
+
+
 def opening_plan(seed, forbidden, *, prefix_min=12, prefix_max=30, pairs=100, reserved=()):
     import random
     rng = random.Random(inputs.seed_stream(seed, "independent-match"))
@@ -455,7 +460,7 @@ def opening_plan(seed, forbidden, *, prefix_min=12, prefix_max=30, pairs=100, re
         seen.add(key)
         if len(result) == pairs:
             return result
-    raise ValueError("independent match opening pool exhausted")
+    raise OpeningPoolExhausted("independent match opening pool exhausted")
 
 
 def match_game(index, opening, choose, config=None):
@@ -488,6 +493,104 @@ def learning_checkpoint(driver, grouped, stage, name, calculate, n=1, total=1, *
     return driver.computed(stage, name, calculate(), n, total)
 
 
+def trained_state_paths(trial, phase):
+    folder = Path(trial) / "trained-phases"
+    return folder / f"p{phase:02}.json", folder / f"p{phase:02}-train-keys.json"
+
+
+def training_inputs(trial, groups, *, validation_trial=None):
+    """Pin each group's trained state, cumulative keys and frozen validation rows."""
+    source = Path(trial if validation_trial is None else validation_trial) / "extracted"
+    prior, validation = {}, {}
+    for phases in groups:
+        state_path, keys_path = trained_state_paths(trial, phases[0])
+        prior[str(phases[0])] = {"state": st.pin(state_path), "keys": st.pin(keys_path),
+                                 "steps": st.read(state_path)["background"]["steps"]}
+        validation.update({str(phase): st.pin(source / f"validation-{phase:02}.jsonl") for phase in phases})
+    return prior, validation
+
+
+def validation_rows(folder, phases, background):
+    if background is None or not background["validation"]:
+        return learning_rows(folder, "validation", phases)
+    rows = []
+    for phase in phases:
+        path = st.check_pin(background["validation"][str(phase)])
+        st.require(path.name == f"validation-{phase:02}.jsonl", "frozen validation phase differs")
+        rows.extend(extraction.phase_rows(path.parent, "validation", phase))
+    return rows
+
+
+def learn_background_phase(driver, phases, train, validation, background, global_step):
+    phase = phases[0]
+    max_steps = driver.m["settings"]["max_steps"]
+    target = background["target_mse"]
+    st.require(type(target) in (int, float) and math.isfinite(target) and target >= 0,
+               "background target MSE must be finite and nonnegative")
+    st.require(validation, f"validation input unavailable for phase {phase:02}-{phases[-1]:02}")
+    current_keys = {row["canonical_key"] for row in train}
+    previous_ref = background["prior_states"].get(str(phase))
+    previous, old_keys, progress = None, [], {"steps": 0, "train_rows_seen": 0}
+    if previous_ref is not None:
+        previous = st.read(st.check_pin(previous_ref["state"]))
+        old_keys = st.read(st.check_pin(previous_ref["keys"]))
+        progress = previous["background"]
+        st.require(previous["phase"] == phase and previous["complete"]
+                   and previous["max_steps"] == max_steps
+                   and progress["steps"] == previous_ref["steps"]
+                   and progress["validation_input_digest"] == st.digest(validation)
+                   and progress["train_unique"] == len(old_keys)
+                   and progress["seen_keys_digest"] == st.digest(old_keys),
+                   "previous trained phase inputs differ")
+    previous_steps = progress["steps"]
+    all_keys = sorted(current_keys.union(old_keys))
+    st.require(current_keys.isdisjoint(row["canonical_key"] for row in validation),
+               f"frozen validation overlaps training in phase {phase:02}-{phases[-1]:02}")
+    identity = {"train_input_digest": st.digest(train), "validation_input_digest": st.digest(validation),
+                "train_unique": len(all_keys), "seen_keys_digest": st.digest(all_keys)}
+
+    def initialize():
+        if previous is not None and progress["train_input_digest"] == identity["train_input_digest"]:
+            return previous
+        state = optimizer.initial_state(train, validation, phase=phase, max_steps=max_steps, previous=previous)
+        state["background"] = {**progress, **identity, "global_step": global_step}
+        return state
+
+    state = learning_checkpoint(driver, True, "phase-training", f"p{phase:02}-initial", initialize, 0, max_steps)
+    while not state["complete"]:
+        ordinal = state["step"] + 1
+        state = learning_checkpoint(driver, True, "phase-training", f"p{phase:02}-s{ordinal:04}",
+            lambda: optimizer.background_step(state, train, validation, target), ordinal, max_steps,
+            completed=lambda saved: saved["step"])
+        if driver.execute and driver.at_end and state["step"] == ordinal:
+            progress = state["background"]
+            mse = state["validation_loss"]["mse"]
+            elapsed = format_elapsed(time.monotonic() - driver.journal.started)
+            print(f"table32-training phase={phase:02}-{phases[-1]:02} step={progress['global_step']} "
+                  f"train_unique={progress['train_unique']} train_rows_seen={progress['train_rows_seen']} "
+                  f"validation_rows={len(validation)} validation_mse={mse:.3f} target_mse={target:.3f} "
+                  f"mse_gap={mse-target:.3f} elapsed={elapsed}", flush=True)
+    if driver.execute:
+        driver.journal.progress("phase-training", f"p{phase:02}-{state['stop_reason']}",
+                                state["step"], max_steps, "complete")
+    state_path, keys_path = trained_state_paths(driver.root, phase)
+    values = {state_path: state, keys_path: all_keys}
+
+    def publish():
+        for path, value in values.items():
+            st.atomic(path, value, once=True)
+        return {path.name: st.pin(path) for path in values}
+
+    def validate(pins):
+        st.require(set(pins) == {path.name for path in values}, "trained phase file pins differ")
+        for path, value in values.items():
+            st.require(st.check_pin(pins[path.name]) == path and st.read(path) == value,
+                       f"committed trained phase file differs: {path}")
+
+    driver.unit("phase-training", f"p{phase:02}-final-state", publish, validate)
+    return global_step + state["background"]["steps"] - previous_steps
+
+
 def learn_phases(driver, folder, group_inputs=()):
     """Learn each group before export, retaining one float state at a time.
 
@@ -498,16 +601,28 @@ def learn_phases(driver, folder, group_inputs=()):
     m, config = driver.m, driver.m["settings"]
     states = driver.root / "trained-phases"
     grouped = "phase_grouping" in config
+    background = (m.get("scale") or {}).get("background_training")
     groups = configured_phase_groups(config)
     if grouped:
         st.require([record["phases"] for record in group_inputs] == groups, "grouped extraction membership differs")
+    if background is not None:
+        st.require(grouped and (not background["prior_states"] or
+                   set(background["prior_states"]) == {str(group[0]) for group in groups})
+                   and (not background["validation"] or
+                   set(background["validation"]) == {str(phase) for group in groups for phase in group})
+                   and bool(background["prior_states"]) == bool(background["validation"]),
+                   "background phase inputs differ")
+        global_step = sum(record["steps"] for record in background["prior_states"].values())
     for phases in groups:
         phase = phases[0]
         if phase == 0 and "opening_coverage" in config:
             driver.computed("phase-training", "p00-fixed-zero", {"phase": 0, "source": "fixed-zero", "trained": False})
             continue
         train = learning_rows(folder, "train", phases)
-        validation = learning_rows(folder, "validation", phases)
+        validation = validation_rows(folder, phases, background)
+        if background is not None:
+            global_step = learn_background_phase(driver, phases, train, validation, background, global_step)
+            continue
         state = learning_checkpoint(driver, grouped, "phase-training", f"p{phase:02}-initial",
             lambda: optimizer.initial_state(train, validation, phase=phase, max_steps=config["max_steps"]),
             0 if grouped else 1, config["max_steps"] if grouped else 1)
@@ -547,7 +662,7 @@ def learn_phases(driver, folder, group_inputs=()):
             phase_diagnostics.append(fixed)
             continue
         train = learning_rows(folder, "train", phases)
-        validation = learning_rows(folder, "validation", phases)
+        validation = validation_rows(folder, phases, background)
         state = st.read(states / f"p{phase:02}.json")
         exported = learning_checkpoint(driver, grouped, "export", f"p{phase:02}-initial",
             lambda: optimizer.initial_export(state, train, seed=inputs.seed_stream(m["seed"], "export", phase),
@@ -603,7 +718,8 @@ def learn_phases(driver, folder, group_inputs=()):
             test = learning_rows(folder, "test", phases)
             for member in phases:
                 metrics[str(member)] = {
-                    split: optimizer.loss(extraction.phase_rows(folder, split, member), weights, integer=True)
+                    split: optimizer.loss(validation_rows(folder, [member], background) if split == "validation"
+                                          else extraction.phase_rows(folder, split, member), weights, integer=True)
                     for split in table32_data.SPLITS}
             phase_diagnostics[-1].update({
                 "phases": phases,
@@ -614,6 +730,8 @@ def learn_phases(driver, folder, group_inputs=()):
                 "export_proposals": exported["tries"],
             })
             del test
+        if background is not None:
+            phase_diagnostics[-1]["background_training"] = state["background"]
         del state, exported, floats, train, validation
     return phase_weights, phase_diagnostics, None
 
@@ -793,12 +911,22 @@ def cycle(driver, snapshot, *, extend=False):
             **phase_group_fields(config),
             **scale_extraction_options(folder))
     folder = root / "extracted"
+    def extract_rows():
+        saved = data_build(folder)
+        if scale is not None and "background_training" in scale:
+            for name in saved["outputs"]:
+                with (folder / name).open("rb") as stream:
+                    os.fsync(stream.fileno())
+            st.sync_directory(folder)
+            st.sync_directory(folder.parent)
+        return saved
+
     def validate_extraction(saved):
         with tempfile.TemporaryDirectory(prefix="table32-replay-") as temporary:
             st.require(data_build(temporary) == saved, "split extraction differs from legal replay")
         for name, sha in saved["outputs"].items():
             st.require(training.sha256_file(folder / name) == sha, f"extracted rows changed: {name}")
-    extracted = driver.unit("extraction", "rows", lambda: data_build(folder), validate_extraction,
+    extracted = driver.unit("extraction", "rows", extract_rows, validate_extraction,
                             len(target_phases) * len(table32_data.SPLITS) if scale is not None else 1,
                             len(target_phases) * len(table32_data.SPLITS) if scale is not None else 1)
     if extracted["status"] != "ready":

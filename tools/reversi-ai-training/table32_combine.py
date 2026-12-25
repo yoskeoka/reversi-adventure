@@ -8,10 +8,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import statistics
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+from progress_time import format_elapsed
 
 import table32
 import table32_data
@@ -22,6 +27,8 @@ import training
 
 
 VERSION = "table32-combine-v1"
+PREVIOUS_CANDIDATE = "previous-candidate"
+SEARCH_RESOURCES = ("time_limit_ms", "node_limit", "decision_timeout_seconds")
 
 
 def opening_diagnostic_phase(records):
@@ -225,10 +232,20 @@ def load(root):
     manifest = st.read(root / "manifest.json")
     st.require(manifest["version"] == VERSION and manifest["sources"] == table32.source_hashes(),
                "producer identity changed; use a new root")
+    comparison = manifest.get("comparison")
+    if comparison is not None and comparison["opponent"] == PREVIOUS_CANDIDATE:
+        runs = manifest["source_runs"]
+        st.require(len(runs) in (1, 2), "invalid background comparison source count")
+        expected, artifact, exposure = background_inputs(
+            runs[0]["root"], runs[1]["root"] if len(runs) == 2 else None,
+            seed=manifest["seed"], pairs=comparison["pairs"], depth=comparison["depth"],
+            exact_empty=comparison["exact_empty"], forbidden=comparison["excluded_keys"],
+            reserved=comparison["reserved_keys"])
+        st.require(manifest == expected, "background comparison inputs differ")
+        return manifest, artifact, exposure
     st.check_pin(manifest["baseline"])
     st.check_pin(manifest["candidate_executable"])
     records, weights, exposure = collect([r["root"] for r in manifest["source_runs"]])
-    comparison = manifest.get("comparison")
     if comparison is not None:
         for pin in comparison["input_pins"]:
             st.check_pin(pin)
@@ -255,6 +272,78 @@ def load(root):
     return manifest, artifact, exposure
 
 
+def background_inputs(current_root, previous_root, *, seed, pairs, depth, exact_empty, forbidden, reserved):
+    """Pin completed training candidates and the common environment for paired games."""
+    training.require_int(seed, "comparison seed", 0, 2**64 - 1)
+    training.require_int(pairs, "comparison pairs", 1, 100)
+    training.require_int(depth, "comparison depth", 1, 60)
+    training.require_int(exact_empty, "comparison exact threshold", 0, 60)
+    current, artifact, exposure = source(current_root)
+    current_manifest = st.read(Path(current["root"]) / "manifest.json")
+    incumbent, records = None, [current]
+    if previous_root is not None:
+        previous, _, previous_exposure = source(previous_root)
+        previous_manifest = st.read(Path(previous["root"]) / "manifest.json")
+        st.require(current["root"] != previous["root"] and current["phases"] == previous["phases"],
+                   "previous candidate needs distinct training evidence and the same phase coverage")
+        st.require(all(current_manifest[key] == previous_manifest[key] for key in
+                       ("baseline", "candidate_executable", "candidate_source_commit")),
+                   "previous candidate CLI or S0 fallback differs")
+        st.require(all(current["settings"][key] == previous["settings"][key] for key in SEARCH_RESOURCES),
+                   "previous candidate search limits differ")
+        records.append(previous)
+        exposure.update(previous_exposure)
+        incumbent = {"id": previous["artifact_digest"], "artifact": previous["files"][1]}
+    executable = current_manifest["candidate_executable"]
+    st.check_pin(executable)
+    st.check_pin(current["baseline"])
+    excluded, reserved = sorted(set(forbidden)), sorted(set(reserved))
+    exposure.update(excluded)
+    exposure.update(reserved)
+    phases = current["phases"]
+    partial = len(phases) != 60
+    settings = {key: current["settings"][key] for key in SEARCH_RESOURCES}
+    if partial:
+        settings["target_phases"] = phases
+    manifest = {"version": VERSION, "background_training": True, "producer_commit": current["producer_commit"],
+                "sources": table32.source_hashes(), "source_runs": records, "seed": seed,
+                "settings": settings, "limits": current_manifest["limits"],
+                "baseline": current["baseline"], "candidate_executable": executable,
+                "candidate_source_commit": current_manifest["candidate_source_commit"],
+                "input_kind": "production", "phases": phases,
+                "coverage": "partial" if partial else "full", "exposure_digest": st.digest(sorted(exposure)),
+                "comparison": {"opponent": PREVIOUS_CANDIDATE, "pairs": pairs,
+                               "depth": depth, "exact_empty": exact_empty,
+                               "reserved_keys": reserved, "excluded_keys": excluded,
+                               "candidate": {"id": current["artifact_digest"],
+                                             "artifact": current["files"][1]},
+                               "previous_candidate": incumbent}}
+    return manifest, artifact, exposure
+
+
+def paired_results(results):
+    points = [game["points"] for game in results]
+    wins, draws, losses = points.count(1), points.count(.5), points.count(0)
+    st.require(len(points) == wins + draws + losses and len(points) % 2 == 0,
+               "comparison results are not complete seat pairs")
+    if not points:
+        return None
+    paired_scores = [50 * (left + right) for left, right in zip(points[::2], points[1::2])]
+    paired_win_gaps = [2 * score - 100 for score in paired_scores]
+    pairs = len(paired_scores)
+    score_rate = sum(points) / len(points)
+    return {"wins": wins, "draws": draws, "losses": losses,
+            "candidate_win_rate": wins / len(points), "previous_win_rate": losses / len(points),
+            "win_rate_gap_pp": 100 * (wins - losses) / len(points),
+            "score_rate": score_rate, "score_rate_gap_pp": 100 * score_rate - 50,
+            "paired_uncertainty": {
+                "pairs": pairs,
+                "score_rate_standard_error_pp": statistics.stdev(paired_scores) / math.sqrt(pairs)
+                if pairs > 1 else None,
+                "win_rate_gap_standard_error_pp": statistics.stdev(paired_win_gaps) / math.sqrt(pairs)
+                if pairs > 1 else None}}
+
+
 def random_decision(seed, identifier, board, side):
     import random
 
@@ -273,6 +362,15 @@ def evaluate(driver, artifact, forbidden, *, extend=False, progress=None):
     phases = m["phases"]
     comparison = m.get("comparison")
     opponent = comparison["opponent"] if comparison is not None else "s0"
+    background = opponent == PREVIOUS_CANDIDATE
+    previous = comparison["previous_candidate"] if background else None
+    background_pins = {}
+    if background:
+        for kind, record in (("candidate", comparison["candidate"]), ("baseline", previous)):
+            if record is not None:
+                background_pins[kind] = {"executable": m["candidate_executable"], "artifact": record["artifact"]}
+                if partial:
+                    background_pins[kind]["fallback"] = m["baseline"]
     reserved = set(comparison["reserved_keys"]) if comparison is not None else set()
     gated = uses_match_gate(comparison)
     early_phase = comparison.get("early_phase") if comparison is not None else None
@@ -307,17 +405,33 @@ def evaluate(driver, artifact, forbidden, *, extend=False, progress=None):
             profile.update(name="table32-s0-gate-v1", extension_pairs=100)
         if early_phase is not None:
             profile.update(name="table32-opening-diagnostic-v1", target_opening_phase=early_phase)
+        if background:
+            profile.update(name="table32-previous-candidate-v1")
     total = (200 if extend else 20) if gated else comparison["pairs"] * 2
+    if background and previous is None:
+        total = 0
     if progress:
         progress("match", "start", 0, total, "running")
     driver.computed("input-verification", "sources", {"exposure_digest": m["exposure_digest"],
                     "candidate_digest": model.digest(artifact)})
     driver.computed("match20", "profile", profile)
-    openings = driver.computed("match20", "opening-plan", table32.opening_plan(
-        m["seed"], forbidden, prefix_min=low, prefix_max=high,
-        pairs=100 if gated else comparison["pairs"], reserved=reserved))
-    choose, _ = driver.providers if driver.providers is not None else table32.production_providers(driver)
-    candidate_pin = st.pin(root / "candidate-artifact.json")
+    opening_failure = None
+    try:
+        plan = table32.opening_plan(m["seed"], forbidden, prefix_min=low, prefix_max=high,
+                                  pairs=100 if gated else comparison["pairs"], reserved=reserved) if total else []
+    except table32.OpeningPoolExhausted as error:
+        if not background:
+            raise
+        opening_failure = {"stage": "opening-plan", "reason": str(error)}
+        plan = []
+    openings = driver.computed("match20", "opening-plan", plan)
+    if driver.providers is not None:
+        choose, _ = driver.providers
+    elif background:
+        choose = players.paired_candidate_provider(driver, background_pins, partial)
+    else:
+        choose, _ = table32.production_providers(driver)
+    candidate_pin = st.pin(root / "candidate-artifact.json") if not background else None
     def check_reserved(board, side):
         st.require(not reserved or inputs.position_key(board, side) not in reserved,
                    "comparison reached a reserved opening")
@@ -342,6 +456,11 @@ def evaluate(driver, artifact, forbidden, *, extend=False, progress=None):
         strategic = player == "baseline" and opponent == "strategic"
         effective = {**config, "time_limit_ms": m["settings"]["time_limit_ms"],
                      "node_limit": m["settings"]["node_limit"]}
+        if background:
+            players.validate_raw_decision(identifier, board, side, value, effective,
+                expected_pins=background_pins[player],
+                expected_evaluator="trained-table32-partial" if partial else "trained-table32")
+            return
         pins = None
         if m["input_kind"] == "production":
             pins = {"executable": m["candidate_executable"]}
@@ -353,9 +472,10 @@ def evaluate(driver, artifact, forbidden, *, extend=False, progress=None):
             expected_evaluator=("trained-table32-partial" if partial else "trained-table32")
             if player == "candidate" else "strategic" if strategic else "trained")
     results, points, overlaps = [], 0, set()
+    elapsed_seconds = 0.0
     match_exposure = {opening["canonical_key"] for opening in openings}
     observed_early = set()
-    for index in range(total):
+    for index in range(total if opening_failure is None else 0):
         if gated and index == 20:
             st.require(points >= 10, "initial 20-game screen does not permit extension")
             gate_unit = "human-continue" if comparison is None else "match-gate-continue"
@@ -363,11 +483,23 @@ def evaluate(driver, artifact, forbidden, *, extend=False, progress=None):
                             "extend_to_200": True})
         phase = "explicit-match200" if gated and index >= 20 else "match20"
         opening = openings[index // 2]
+        def play_game():
+            started = time.monotonic()
+            value = table32.match_game(index, opening, comparison_decision, config)
+            if background:
+                value["elapsed_seconds"] = time.monotonic() - started
+            return value
+
         def validate_game(saved):
+            if background:
+                elapsed = saved.get("elapsed_seconds")
+                st.require(type(elapsed) in (int, float) and math.isfinite(elapsed) and elapsed >= 0,
+                           "invalid match game elapsed time")
+                saved = {key: value for key, value in saved.items() if key != "elapsed_seconds"}
             rows = iter(saved["decisions"])
             def replay(player, identifier, board, side, _config):
-                row = next(rows)
-                st.require(row["player"] == player and row["board"] == board and row["side"] == side,
+                row = next(rows, None)
+                st.require(row is not None and row["player"] == player and row["board"] == board and row["side"] == side,
                            "match state differs")
                 validate_decision(identifier, board, side, row, player)
                 return {k: v for k, v in row.items() if k not in ("board", "side", "player")}
@@ -375,13 +507,18 @@ def evaluate(driver, artifact, forbidden, *, extend=False, progress=None):
             st.require(next(rows, None) is None, "extra match decisions")
             for side in ("B", "W"):
                 check_reserved(saved["terminal_board"], side)
-        game = driver.unit(phase, f"game-{index:03d}",
-                           lambda: table32.match_game(index, opening, comparison_decision, config), validate_game,
+        game = driver.unit(phase, f"game-{index:03d}", play_game, validate_game,
                            index + 1, total if not gated or index >= 20 else 20)
         if progress:
             progress("match", f"game-{index:03d}", index + 1, total, "saved")
         points += game["points"]
-        results.append({"index": index, "score": game["score_candidate"], "points": game["points"]})
+        result = {"index": index, "score": game["score_candidate"], "points": game["points"]}
+        if background:
+            elapsed_seconds += game["elapsed_seconds"]
+            result.update(pair=index // 2, opening_key=opening["canonical_key"],
+                          candidate_seat="B" if index % 2 == 0 else "W",
+                          elapsed_seconds=game["elapsed_seconds"])
+        results.append(result)
         for row in game["decisions"]:
             if early_phase is not None and row["player"] == "candidate" and not row.get("forced_pass"):
                 observed = players.traced_table32_phases(row["raw"]["stderr"])
@@ -398,10 +535,15 @@ def evaluate(driver, artifact, forbidden, *, extend=False, progress=None):
     if early_phase is not None:
         st.require(early_phase in observed_early, "opening diagnostic did not evaluate its trained early phase")
     outcome = st.match_outcome(points, count) if gated else "comparison-complete"
+    if background:
+        if opening_failure is not None:
+            outcome = "opening-pool-exhausted"
+        elif previous is None:
+            outcome = "no-previous-candidate"
     if progress:
-        progress("match", "finish", count, total, "complete")
+        progress("match", "finish", count, total, "failed" if opening_failure else "complete")
     publications = [("exposure_keys", "exposure-keys", forbidden | match_exposure)]
-    if comparison is not None and gated:
+    if comparison is not None and (gated or background):
         publications.append(("match_exposure_keys", "match-exposure-keys", match_exposure))
     published = {}
     for field, stem, keys in publications:
@@ -419,11 +561,15 @@ def evaluate(driver, artifact, forbidden, *, extend=False, progress=None):
                 driver.finish()
                 raise table32.MissingUnit("offline-verification", path.name)
             st.require(path.read_bytes() == data, f"combined exposure differs: {path.name}")
-        published[field] = {"path": path.name, "sha256": training.sha256_file(path), "count": len(keys)}
+        published[field] = {"path": str(path.resolve()) if background and field == "match_exposure_keys" else path.name,
+                            "sha256": training.sha256_file(path), "count": len(keys)}
     return st.seal({"version": VERSION, "manifest_digest": st.digest(m),
         "status": "awaiting-human" if outcome == "awaiting-explicit-continue" else "complete",
         "outcome": outcome, "coverage": m["coverage"], "match_profile": profile,
         "points": points, "games": count, "matches": results, "candidate_digest": model.digest(artifact),
+        **({"candidate": comparison["candidate"], "previous_candidate": previous,
+            "comparison_result": paired_results(results), "openings": openings,
+            "elapsed_seconds": elapsed_seconds, "failure": opening_failure} if background else {}),
         **({"observed_early_table_phases": sorted(observed_early)} if early_phase is not None else {}),
         "incidental_overlap_keys": sorted(overlaps), **published,
         "source_settings": [r["settings"] for r in m["source_runs"]],
@@ -476,7 +622,7 @@ def verify(root, *, quiet=False):
     return report
 
 
-def execute(root, *, attempt, progress_every, extend=False, progress=None, resume_from=None):
+def execute(root, *, attempt, progress_every, extend=False, progress=None, resume_from=None, providers=None):
     root = Path(root)
     manifest, artifact, exposure = load(root)
     report_progress = discard_progress if progress is not None else None
@@ -494,7 +640,7 @@ def execute(root, *, attempt, progress_every, extend=False, progress=None, resum
         st.require(evaluate(replay, artifact, exposure) == screen,
                    "screening report differs from offline replay")
     driver = table32.Driver(root, manifest, execute=True, every=progress_every, attempt=attempt,
-                            resume_from=resume_from, progress=report_progress)
+                            resume_from=resume_from, progress=report_progress, providers=providers)
     try:
         report = evaluate(driver, artifact, exposure, extend=extend, progress=progress)
         driver.finish()
@@ -517,6 +663,52 @@ def execute(root, *, attempt, progress_every, extend=False, progress=None, resum
     finally:
         if hasattr(driver, "close_players"):
             driver.close_players()
+
+
+def compare_background(root, current_root, previous_root, *, seed, pairs, depth, exact_empty,
+                       forbidden=(), reserved=(), attempt=None, progress=None, providers=None,
+                       execute=True):
+    """Prepare, resume, or independently replay a background comparison."""
+    root = Path(root).resolve()
+    expected, _, _ = background_inputs(current_root, previous_root, seed=seed, pairs=pairs,
+                                       depth=depth, exact_empty=exact_empty, forbidden=forbidden,
+                                       reserved=reserved)
+    manifest_path = root / "manifest.json"
+    if not manifest_path.is_file():
+        st.require(not root.exists() or all(".tmp-" in path.name for path in root.iterdir()),
+                   "background comparison manifest is missing")
+        if not execute:
+            raise table32.MissingUnit("input-verification", "comparison-manifest")
+        st.atomic(manifest_path, expected, once=True)
+    st.require(st.read(manifest_path) == expected, "saved background comparison inputs differ")
+    receipt = root / "offline-verification.receipt.json"
+    if not execute or receipt.is_file():
+        report = verify(root, quiet=True)
+        if report["status"] == "incomplete" or not receipt.is_file():
+            raise table32.MissingUnit("match20", report.get("missing_unit", "comparison-receipt"))
+        return report
+    report = execute_background_comparison(root, attempt, progress, providers)
+    result = report["comparison_result"]
+    if result is None:
+        previous = report["previous_candidate"]
+        print(f"table32-comparison candidate={report['candidate']['id']} "
+              f"previous={previous['id'] if previous else 'none'} "
+              f"outcome={report['outcome']} elapsed={format_elapsed(report['elapsed_seconds'])}", flush=True)
+    else:
+        print(f"table32-comparison candidate={report['candidate']['id']} "
+              f"previous={report['previous_candidate']['id']} "
+              f"wins={result['wins']} draws={result['draws']} losses={result['losses']} "
+              f"candidate_win_rate={result['candidate_win_rate']:.3%} "
+              f"previous_win_rate={result['previous_win_rate']:.3%} "
+              f"win_rate_gap_pp={result['win_rate_gap_pp']:.3f} "
+              f"score_rate={result['score_rate']:.3%} score_rate_gap_pp={result['score_rate_gap_pp']:.3f} "
+              f"elapsed={format_elapsed(report['elapsed_seconds'])}", flush=True)
+    return report
+
+
+def execute_background_comparison(root, attempt, progress, providers):
+    return execute(root, attempt=attempt, progress_every=getattr(progress, "every", 1),
+                   progress=progress, providers=providers)
 
 
 def run(args):
