@@ -81,38 +81,78 @@ def shard_games(reference, manifest):
     yield from _events(root, 0, reference["games"])
 
 
-def verify_attempts(root,manifest):
-    charged=0
-    for index,path in enumerate(sorted((Path(root)/"attempts").glob("[0-9]*"))):
-        st.require(path.name==f"{index:04d}","attempt sequence differs")
-        provenance=st.read(path/"provenance.json")
-        st.require(provenance["manifest_digest"]==st.digest(manifest)
-            and provenance["execution_commit"]==manifest["producer_commit"]
-            and provenance["effective_settings"]==manifest["settings"]
-            and provenance["resource_limits"]==manifest["limits"]
-            and provenance["prior_charged_seconds"]==charged,"attempt settings/chain differs")
-        budget=st.read(path/"budget.json")["charged_seconds"]
-        st.require(type(budget) in (int,float) and math.isfinite(budget) and budget>=0,
-                   "attempt budget invalid")
+def verify_attempts(root, manifest):
+    charged = 0
+    paths = sorted((Path(root) / "attempts").glob("[0-9]*"), key=lambda path: (len(path.name), path.name))
+    for index, path in enumerate(paths):
+        st.require(path.name == f"{index:04d}", "attempt sequence differs")
+        budget = st.read(path / "budget.json")
+        reservation = budget["charged_seconds"]
+        st.require(type(reservation) in (int, float) and math.isfinite(reservation) and reservation >= 0,
+                   "invalid persisted attempt budget")
+        provenance = st.read(path / "provenance.json")
+        st.require(provenance["manifest_digest"] == st.digest(manifest)
+                   and provenance["execution_commit"] == manifest["producer_commit"]
+                   and provenance["effective_settings"] == manifest["settings"]
+                   and provenance["resource_limits"] == manifest["limits"]
+                   and provenance["prior_charged_seconds"] == charged,
+                   "attempt settings/chain differs (identity mismatch)")
+        schema = provenance.get("attempt_schema")
+        st.require((schema is None) == ("provenance_digest" not in budget), "attempt schema differs")
+        if schema is not None:
+            identity = {key: value for key, value in provenance.items() if key != "provenance_digest"}
+            st.require(type(schema) is int and schema == 2 and provenance["attempt"] == path.name
+                       and provenance["provenance_digest"] == st.digest(identity),
+                       "attempt provenance differs")
+            st.require(budget == st.seal(budget)
+                       and budget["provenance_digest"] == provenance["provenance_digest"],
+                       "attempt budget receipt differs")
+            st.require((path / "progress.json").is_file(), "missing attempt progress record")
+        wall = manifest["limits"]["wall_seconds"]
         if "attempt_wall_seconds" in provenance:
-            limit = provenance["attempt_wall_seconds"]
-            st.require(type(limit) is int and limit >= 0 and (limit == 0 or budget <= limit),
+            override = provenance["attempt_wall_seconds"]
+            st.require(type(override) is int and override >= 0 and (wall is not None or override == 0),
                        "attempt wall budget invalid")
+            limit = override or None
+            st.require(limit is None or reservation <= limit, "attempt wall budget invalid")
         else:
-            st.require(charged + budget <= manifest["limits"]["wall_seconds"],
-                       "cumulative execution budget exceeded")
+            st.require(wall is not None, "unbounded root requires an explicit unbounded attempt")
+            limit = wall - charged
+            st.require(reservation <= limit, "cumulative execution budget exceeded")
         if "attempt_rss_limits" in provenance:
             limits = provenance["attempt_rss_limits"]
             st.require(isinstance(limits, dict) and set(limits) <= {"producer_rss_kib", "child_rss_kib"}
                        and all(type(value) is int and value > 0 for value in limits.values()),
                        "attempt RSS budget invalid")
-        charged+=budget
-        completion=path/"completion.json"
+        if "min_free_bytes" in provenance:
+            minimum = provenance["min_free_bytes"]
+            st.require(type(minimum) is int and minimum > 0, "attempt disk capacity limit invalid")
+        final_charge = reservation
+        completion = path / "completion.json"
         if completion.exists():
-            saved=st.read(completion)
-            st.require(saved==st.seal(saved) and saved["charged_seconds"]==budget
-                       and all(saved.get(k)==v for k,v in provenance.items()),"attempt completion differs")
-        failure=path/"failure.json"
+            saved = st.read(completion)
+            st.require(saved == st.seal(saved) and all(saved.get(k) == v for k, v in provenance.items()),
+                       "attempt completion differs")
+            if schema is None:
+                st.require(saved["charged_seconds"] == reservation, "attempt completion differs")
+            else:
+                elapsed = saved["elapsed_seconds"]
+                st.require(type(elapsed) in (int, float) and math.isfinite(elapsed) and elapsed >= 0,
+                           "attempt elapsed time invalid")
+                final_charge = math.ceil(elapsed)
+                if limit is not None:
+                    final_charge = min(limit, final_charge)
+                st.require(saved["charged_seconds"] == final_charge, "attempt final charge differs")
+                if wall is None or "min_free_bytes" in provenance:
+                    free = saved["lowest_disk_free_bytes"]
+                    st.require(type(free) is int and free >= 0, "attempt disk capacity observation invalid")
+                if "elapsed_seconds" in budget:
+                    st.require(reservation == final_charge and budget["elapsed_seconds"] == elapsed,
+                               "attempt final budget mirror differs")
+        elif schema is not None:
+            st.require("elapsed_seconds" not in budget, "missing attempt completion record")
+        charged += final_charge
+        failure = path / "failure.json"
         if failure.exists():
             saved=st.read(failure)
             st.require(saved==st.seal(saved) and all(saved.get(k)==v for k,v in provenance.items()),

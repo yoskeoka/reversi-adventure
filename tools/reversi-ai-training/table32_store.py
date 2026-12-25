@@ -55,11 +55,29 @@ def atomic(path, value, *, once=False):
     atomic_bytes(path, blob(value), once=once)
 
 
+def sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def atomic_bytes(path, data, *, once=False):
     path = Path(path)
+    missing = []
+    parent = path.parent
+    while not parent.is_dir():
+        missing.append(parent)
+        if parent == parent.parent:
+            break
+        parent = parent.parent
     path.parent.mkdir(parents=True, exist_ok=True)
+    for directory in reversed(missing):
+        sync_directory(directory.parent)
     if path.exists() and once:
         require(path.read_bytes() == data, f"immutable output differs: {path}")
+        sync_directory(path.parent)
         return
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name+".tmp-", delete=False) as stream:
         temporary = Path(stream.name)
@@ -72,6 +90,7 @@ def atomic_bytes(path, data, *, once=False):
             raise
     try:
         os.replace(temporary, path)
+        sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -112,12 +131,28 @@ class Journal:
         self.report_progress = progress
         self.manifest_digest = self.previous = digest(manifest)
         self.cursor = 0
+        background = ("background_training" in manifest
+                      or "background_training" in (manifest.get("scale") or {})
+                      or manifest.get("limits", {}).get("wall_seconds", 0) is None)
+        self.head_path = self.root / "unit-head.json" if background else None
         self.phase = "input-verification"
         self.unit = "start"
 
     def entries(self):
         folder = self.root / "units"
-        paths = sorted(folder.glob("*.json"))
+        paths = sorted(folder.glob("*.json"), key=lambda path: (len(path.name), path.name))
+        head = None
+        if self.head_path is not None:
+            if self.head_path.exists():
+                head = read(self.head_path)
+                require(head == seal(head) and type(head.get("count")) is int
+                        and 0 <= head["count"] <= len(paths) <= head["count"] + 1,
+                        "missing or invalid committed unit prefix")
+                if len(paths) > head["count"]:
+                    require(paths[-1].name == f"{head['count']:07d}.json", "unexpected uncommitted unit")
+                paths = paths[:head["count"]]
+            else:
+                require(not paths, "missing committed unit head")
         for index, path in enumerate(paths):
             require(path.name == f"{index:07d}.json", "non-contiguous completed unit prefix")
             entry = read(path)
@@ -128,13 +163,22 @@ class Journal:
             self.previous = entry["digest"]
             self.cursor = index + 1
             yield entry
+        if head is not None:
+            require(head == self.head(self.cursor, self.previous), "committed unit head differs")
+
+    def head(self, count, previous):
+        return seal({"manifest_digest": self.manifest_digest, "count": count, "previous": previous})
 
     def save(self, phase, unit, value, completed, total):
         require(phase in PHASES, "unknown phase")
         entry = seal({"version": VERSION, "manifest_digest": self.manifest_digest,
                       "index": self.cursor, "previous": self.previous,
                       "phase": phase, "unit": unit, "value": value})
-        atomic(self.root / "units" / f"{self.cursor:07d}.json", entry, once=True)
+        if self.head_path is not None and self.cursor == 0 and not self.head_path.exists():
+            atomic(self.head_path, self.head(0, self.previous), once=True)
+        atomic(self.root / "units" / f"{self.cursor:07d}.json", entry, once=self.head_path is None)
+        if self.head_path is not None:
+            atomic(self.head_path, self.head(self.cursor + 1, entry["digest"]))
         self.previous, self.cursor = entry["digest"], self.cursor + 1
         self.progress(phase, unit, completed, total, "saved")
         return entry

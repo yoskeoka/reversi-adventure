@@ -1305,6 +1305,45 @@ producer の異なる shard を引き継ぐ場合は元の checkout の source d
 CLI/S0 の digest と各ファイルの SHA-256 とともに渡す。
 例と準備検証の記録は [0079 運用準備記録](../../docs/references/table32-middle-late-training-readiness.md) を参照する。
 
+### 0081 バックグラウンド学習
+
+Linux のクリーンな Adventure checkout で実行する。初回は 0079 の設定を使い、
+CLI をビルドして実行ファイル、ビルド記録、S0 の digest、設定を checkout 外の run root に固定する。
+`--target-mse` は石差²の絶対目標。以下の `80` は指定例。
+
+```bash
+root=/absolute/path/to/table32-run
+script=tools/reversi-ai-training/train_table32.py
+python3 "$script" --run-root "$root" --target-mse 80
+# 中断や再起動後は同じ root を指定する。
+python3 "$script" --run-root "$root"
+python3 "$script" --run-root "$root" --verify
+```
+
+初回に `--reserved-opening-keys PATH` と、必要に応じて複数の
+`--exclude-exposure-keys PATH` を指定する。検証済み shard を再利用する場合や
+既存の CLI を使う場合は、0079 の設定雛形をもとに `--config PATH` を指定する。
+既存 CLI の source commit は operator の申告として記録する。
+標準設定では 0079 と同じ producer・child RSS 上限を使う。初回に
+`--min-free-bytes N` で空き容量の下限、`--additional-games N` で初期計画を超える
+追加生成の上限、`--match-pairs N` で比較の組数（既定10）を固定できる。
+容量不足で停止した場合は空き容量を戻し、同じコマンドで再開する。
+CPU 優先度は nice 値10以上で、学習と子プロセスに適用する。運用全体の壁時計上限はなく、
+経過と資源使用量は `attempts/` に記録する。
+
+各 Adam 更新を確定すると `table32-training phase=...` が標準出力に出る。
+`step` は確定済み更新数、`train_unique` と `train_rows_seen` は区間内の累積、
+`validation_mse` と `mse_gap` は凍結した validation の測定値と目標との差を示す。
+全区間で目標に達した場合は `target-mse-reached`、新規入力を確保できない場合は
+局数上限、shard 枯渇、純増停止の理由を結果に残す。
+候補を保存するたびに `table32-comparison` 行を出し、2件目以降は同じ条件で
+直前候補と先後を交換する。採用判断は0080の独立対局で行う。
+
+0080には root、`round-*/trial-*/candidate-artifact.json` の候補履歴と学習報告・
+offline receipt、`round-*/match/report.json` の対局結果と露出、CLI と S0 の digest、
+停止または最新の進捗を渡す。復元では run root に加え、manifest が参照する外部入力と
+同じ producer を保存する。
+
 ### 0060 の候補を個別に診断する
 
 学習を完了した段階の `trial-NNN` を `--source-root` に指定する。StrategicEvaluator と

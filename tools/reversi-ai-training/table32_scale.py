@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import itertools
+import math
 import os
 import sys
 import tempfile
@@ -38,7 +40,7 @@ def absolute(value):
 
 
 def configured(config):
-    allowed = set(DEFAULTS) | REQUIRED | {"reuse_shard_checkouts"}
+    allowed = set(DEFAULTS) | REQUIRED | {"reuse_shard_checkouts", "background_training"}
     st.require(isinstance(config, dict) and REQUIRED <= config.keys() <= allowed,
                "invalid scale configuration fields")
     config = {**DEFAULTS, **config}
@@ -46,9 +48,24 @@ def configured(config):
     st.require(type(start) is int and type(end) is int and 0 <= start <= end <= 59 and end >= 10,
                "scale phase range must include at least one phase in 10–59")
     st.require(isinstance(config["rounds"], list) and config["rounds"], "no scale rounds configured")
+    background = config.get("background_training")
+    if "background_training" in config:
+        st.require(isinstance(background, dict)
+                   and set(background) == {"target_mse", "match_pairs", "additional_games", "min_free_bytes"},
+                   "invalid background training settings")
+        target = background["target_mse"]
+        st.require(type(target) in (int, float) and math.isfinite(target) and target >= 0,
+                   "target MSE must be finite and nonnegative")
+        st.require(type(background["match_pairs"]) is int and 1 <= background["match_pairs"] <= 100
+                   and all(background[key] is None or
+                           (type(background[key]) is int and background[key] >= (key == "min_free_bytes"))
+                           for key in ("additional_games", "min_free_bytes")),
+                   "invalid background training limits")
+        st.require(10 <= start, "background training phases must be at least 10")
     limits = config["budgets"]
-    st.require(set(limits) == set(BUDGETS) and all(type(v) is int and v > 0 for v in limits.values()),
-               "invalid scale budgets")
+    st.require(set(limits) == set(BUDGETS) and all(
+        (v is None if background is not None and k in ("wall_seconds", "games")
+         else type(v) is int and v > 0) for k, v in limits.items()), "invalid scale budgets")
     st.require(all(type(config[name]) is int and config[name] > 0 for name in
                    ("no_growth_shards", "max_steps", "max_proposals")), "invalid checkpoint or growth limit")
     training.require_int(config["seed"], "seed", 0, 2**64-1)
@@ -133,9 +150,10 @@ def validate_seed_ranges(config, reused):
                    "generation shard repeats a prefix/seed")
 
 
-def prepare(root, config):
+def prepare(root, config, *, build_record=None, launch_record=None):
     root = absolute(root).resolve()
-    st.require(not root.exists() and root != CHECKOUT and CHECKOUT not in root.parents,
+    st.require((not root.exists() or (build_record is not None and not (root / "manifest.json").exists()))
+               and root != CHECKOUT and CHECKOUT not in root.parents,
                "choose a new absolute checkout-external scale root")
     config = configured(config)
     for name in ("fixed_opening_corpus", "fixed_opening_labels"):
@@ -165,6 +183,13 @@ def prepare(root, config):
         reused.append(verifier.generation_shard(source, m, source_checkout=checkout))
         reused_plans.append(m["generation_plan"])
     validate_seed_ranges(config, reused_plans)
+    if config.get("background_training") is not None:
+        ranges = sorted((item["seed_start"], item["seed_end"])
+                        for stage in config["rounds"] for item in stage["shards"])
+        reused_seeds = {game["seed"] for plan in reused_plans for game in plan}
+        st.require(all(left[1] <= right[0] for left, right in zip(ranges, ranges[1:]))
+                   and not any(first <= seed < end for first, end in ranges for seed in reused_seeds),
+                   "background shard seed ranges overlap")
     fixed = []
     for round_config in config["rounds"]:
         fixed.append(data.prepare_fixed(root, args.fixed_opening_corpus, args.fixed_opening_labels,
@@ -177,7 +202,13 @@ def prepare(root, config):
                 "producer_commit": producer, "sources": table32.source_hashes(), "root": str(root),
                 "candidate": executable, "baseline": baseline, "input_pins": pins,
                 "fixed": fixed, "reused": reused}
-    root.mkdir(parents=True, exist_ok=False)
+    if config.get("background_training") is not None:
+        manifest["background_training"] = True
+    if build_record is not None:
+        manifest["build_record"] = st.pin(build_record)
+    if launch_record is not None:
+        manifest["launch_record"] = st.pin(launch_record)
+    root.mkdir(parents=True, exist_ok=build_record is not None)
     st.atomic(root / "manifest.json", st.seal(manifest), once=True)
     return st.read(root / "manifest.json")
 
@@ -199,6 +230,9 @@ def load(root):
                "scale reused shard order or source checkout differs")
     for pin in [manifest["candidate"], manifest["baseline"], *manifest["input_pins"]]:
         st.check_pin(pin)
+    for name in ("build_record", "launch_record"):
+        if name in manifest:
+            st.check_pin(manifest[name])
     for fixed in manifest["fixed"]:
         if fixed is not None:
             data.verify_fixed(fixed)
@@ -242,18 +276,28 @@ class Progress:
 
 
 def ensure_prepared(parent, path, name, args, prepare_child):
-    # The parent receipt pins the child's manifest before any expensive unit starts.
-    if not (path / "manifest.json").exists():
-        if not parent.execute:
-            raise table32.MissingUnit("input-verification", name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".prepare-", dir=path.parent) as temporary:
-            staged = Path(temporary) / "prepared"
-            prepare_child(argparse.Namespace(**{**vars(args), "run_root": staged}))
-            staged.rename(path)
-    value = st.read(path / "manifest.json")
-    parent.computed("input-verification", name, {"path": str(path), "digest": st.digest(value)})
-    return value
+    # Prepare only when the parent has no committed receipt for this child.
+    manifest_path = path / "manifest.json"
+
+    def reference():
+        return {"path": str(path), "digest": st.digest(st.read(manifest_path))}
+
+    def prepare():
+        if not manifest_path.exists():
+            st.require(not path.exists(), f"child manifest is missing: {path}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".prepare-", dir=path.parent) as temporary:
+                staged = Path(temporary) / "prepared"
+                prepare_child(argparse.Namespace(**{**vars(args), "run_root": staged}))
+                staged.rename(path)
+                st.sync_directory(path.parent)
+        return reference()
+
+    def validate(saved):
+        st.require(manifest_path.is_file() and reference() == saved, f"committed child manifest differs: {path}")
+
+    parent.unit("input-verification", name, prepare, validate)
+    return st.read(manifest_path)
 
 
 def shard_report(root, m, parent, progress, state):
@@ -283,7 +327,7 @@ def training_trial(root, m, parent, progress):
                 return report
     report = verifier.verify(root, manifest=m, snapshot=snapshot, progress=lambda *_: None,
                              allow_unpublished=True)
-    if report["status"] == "incomplete":
+    if report.get("status") == "incomplete":
         raise table32.MissingUnit(report["resume_phase"], report["missing_unit"])
     return report
 
@@ -321,7 +365,8 @@ def grew(current, previous, shortages):
 
 
 def outcome(manifest, reason, rounds, games, detail):
-    best = max((record for record in rounds if record["match"] is not None),
+    best = max((record for record in rounds if record["match"] is not None
+                and record["match"]["games"] and not manifest["settings"].get("background_training")),
                key=lambda record: (record["match"]["points"] / record["match"]["games"],
                                    record["match"]["games"]), default=None)
     return st.seal({"manifest_digest": st.digest(manifest), "outcome": reason, "rounds": rounds,
@@ -337,16 +382,36 @@ def program(root, manifest, parent, progress, state):
     shards = list(manifest["reused"])
     prior_coverage, match_exposures, holdout_exposures, generated = None, [], [], 0
     rounds = state["rounds"]
-    for index, round_config in enumerate(config["rounds"], 1):
+    background = config.get("background_training")
+    round_settings = config["rounds"]
+    if background is not None:
+        pending = [shard for stage in round_settings for shard in stage["shards"]]
+        next_seed = max([0, *(shard["seed_end"] for shard in pending),
+                         *(spec["seed"] + 1 for shard in shards for spec in verifier.shard_specs(shard))])
+        additional_games = 0
+        previous_path, validation_path = None, None
+        training_inputs = {"prior_states": {}, "validation": {}}
+        _, initial_snapshot = data.input_keys(argparse.Namespace(
+            reserved_opening_keys=config["reserved_opening_keys"],
+            exclude_exposure_keys=config["exclude_exposure_keys"]))
+        known_exposures = set(initial_snapshot["excluded_keys"])
+        round_settings = itertools.chain(round_settings, itertools.repeat(round_settings[-1]))
+    for index, round_config in enumerate(round_settings, 1):
         progress.round = index
         folder = root / f"round-{index:03}"
-        fixed = manifest["fixed"][index - 1]
+        fixed = manifest["fixed"][index - 1] if background is None else None
         if fixed is not None and any(item["status"] != "ready" for item in fixed["coverage"].values()):
             return outcome(manifest, "fixed-labels-unavailable", rounds, generated, fixed["coverage"])
-        pending = list(round_config["shards"])
+        if background is None:
+            pending = list(round_config["shards"])
         minima = {str(phase): {s: {"rows": round_config["minimum_rows"][s],
                                   "games": round_config["minimum_games"][s]} for s in data.SPLITS}
                   for phase in range(max(10, start), end + 1)}
+        if background is not None and previous_path is not None:
+            # Require fresh training input for the phase group furthest from its target.
+            phase = str(max(phase_results, key=lambda record: record["float_validation"]["mse"])["phase"])
+            floor = minima[phase]["train"]
+            floor["rows"] = max(floor["rows"], prior_coverage[phase]["train"]["unique_rows"] + 1)
         prior_trial, no_growth, trial = None, 0, 0
         while True:
             trial += 1
@@ -354,7 +419,10 @@ def program(root, manifest, parent, progress, state):
             scale = {"shards": list(shards), "minima": minima, "prior_coverage": prior_coverage}
             common = namespaces(config, path, producer, start=start, end=end, extra_exposure=match_exposures,
                                 phase_grouping=grouping)
-            args = argparse.Namespace(**common, scale=scale, scale_generation_plan=[], scale_fixed=fixed)
+            if background is not None:
+                scale["background_training"] = {"target_mse": background["target_mse"], **training_inputs}
+            args = argparse.Namespace(**common, scale=scale, scale_generation_plan=[], scale_fixed=fixed,
+                                      background_training=background is not None)
             m = ensure_prepared(parent, path, f"r{index}-trial{trial}", args, table32.prepare)
             st.require(m["scale"] == scale and m["fixed_openings"] == fixed and not m["generation_plan"]
                        and m["settings"].get("phase_grouping") == grouping
@@ -369,18 +437,34 @@ def program(root, manifest, parent, progress, state):
             stops = coverage["coverage_shortages"]
             if prior_trial is not None:
                 no_growth = 0 if grew(coverage["scale_coverage"], prior_trial, previous_shortages) else no_growth + 1
-            remaining = manifest["limits"]["games"] - generated
+            remaining = float("inf") if background is not None else manifest["limits"]["games"] - generated
             choice = next_shard(pending, stops, remaining)
-            if no_growth >= config["no_growth_shards"] or choice is None:
+            shard = None
+            if no_growth < config["no_growth_shards"]:
+                if choice is not None:
+                    shard = pending.pop(choice)
+                elif background is not None and stops:
+                    limit = background["additional_games"]
+                    remaining = (2**64 - 1 - next_seed if limit is None
+                                 else min(limit - additional_games, 2**64 - 1 - next_seed))
+                    if remaining > 0:
+                        short = min(stops, key=lambda item: (item["phase"], item["split"]))
+                        count = min(32, remaining)
+                        shard = {"split": short["split"], "prefix_lengths": [min(58, short["phase"])],
+                                 "seed_start": next_seed, "seed_end": next_seed + count}
+                        next_seed += count
+                        additional_games += count
+                        parent.computed("generation", f"r{index}-allocation{trial}", shard)
+            if shard is None:
                 reason = ("no-unique-growth" if no_growth >= config["no_growth_shards"] else
                           "game-budget" if remaining == 0 or next_shard(pending, stops, float("inf")) is not None else
                           "shards-exhausted")
                 return outcome(manifest, reason, rounds, generated, {"round": index, "coverage": coverage})
             prior_trial, previous_shortages = coverage["scale_coverage"], stops
-            plan = inputs.shard_plan(pending.pop(choice))
+            plan = inputs.shard_plan(shard)
             shard_root = folder / f"shard-{trial:03}"
             args = argparse.Namespace(**namespaces(config, shard_root, producer, start=10, end=59),
-                                      scale_generation_plan=plan)
+                                      scale_generation_plan=plan, background_training=background is not None)
             m = ensure_prepared(parent, shard_root, f"r{index}-shard{trial}", args, table32.prepare)
             st.require(m["generation_plan"] == plan and m["candidate_executable"] == manifest["candidate"]
                        and m["baseline"] == manifest["baseline"], "generation shard inputs differ")
@@ -390,6 +474,34 @@ def program(root, manifest, parent, progress, state):
             generated += len(plan)
             state["generated"] = generated
         prior_coverage = coverage["scale_coverage"]
+        if background is not None:
+            comparison_root = folder / "match"
+            match = combine.compare_background(
+                comparison_root, path, previous_path,
+                seed=inputs.seed_stream(config["seed"], "background-match", index) % 2**64,
+                pairs=background["match_pairs"], depth=4, exact_empty=0,
+                forbidden=known_exposures, reserved=initial_snapshot["reserved_keys"],
+                attempt=parent.attempt, progress=progress, execute=parent.execute)
+            parent.computed("offline-verification", f"r{index}-match-result", {"report_digest": st.digest(match)})
+            rounds.append({"round": index, "trial": trial, "match": match, "coverage": coverage,
+                           "candidate": report["candidate_digest"],
+                           "training_report": st.pin(path / "report.json"),
+                           "candidate_artifact": st.pin(path / "candidate-artifact.json"),
+                           "offline_receipt": st.pin(path / "offline-verification.receipt.json")})
+            if match["outcome"] == "opening-pool-exhausted":
+                return outcome(manifest, match["outcome"], rounds, generated, {"round": index})
+            exposure = match["match_exposure_keys"]
+            match_exposures.append(exposure["path"])
+            known_exposures.update(data._keys(exposure["path"]))
+            phase_results = report["phases"]
+            if all(record["float_validation"]["mse"] <= background["target_mse"] for record in phase_results):
+                return outcome(manifest, "target-mse-reached", rounds, generated, {"round": index})
+            previous_path = path
+            validation_path = validation_path or path
+            prior_states, validation = table32.training_inputs(path, manifest["phase_groups"],
+                                                              validation_trial=validation_path)
+            training_inputs = {"prior_states": prior_states, "validation": validation}
+            continue
         trained_manifest_digest = st.digest(m)
         match_root = folder / "match"
         args = argparse.Namespace(**{
@@ -436,6 +548,10 @@ def replay(root, manifest, progress, *, attempt=None):
                         "prefix_digest": driver.journal.previous})
     if execute:
         st.atomic(root / "report.json", report, once=True)
+    elif manifest["settings"].get("background_training") and not (root / "report.json").is_file():
+        return outcome(manifest, "saved-prefix-verified", state["rounds"], state["generated"],
+                       {"round": progress.round, "stage": "offline-verification",
+                        "unit": "scale-report-file", "prefix_digest": driver.journal.previous})
     elif (root / "report.json").exists():
         st.require(st.read(root / "report.json") == report, "scale report differs from replay")
     return report
@@ -445,6 +561,9 @@ def verify(root):
     root = absolute(root).resolve()
     manifest = load(root)
     verifier.verify_attempts(root, manifest)
+    if manifest["settings"].get("background_training") and not (root / "report.json").is_file():
+        for path in (root / "attempts").glob("[0-9]*/completion.json"):
+            st.require(st.read(path)["status"] != "complete", "completed training report is missing")
     report = replay(root, manifest, Progress(10))
     stop_path = root / "resource-stop.json"
     if stop_path.exists():
@@ -476,6 +595,16 @@ def run(root, *, every=10):
     if (root / "report.json").exists() or (root / "resource-stop.json").exists():
         return verify(root)
     progress = Progress(every)
+    background = manifest["settings"].get("background_training")
+    options = ({"attempt_wall_seconds": 0, "min_free_bytes": background["min_free_bytes"]}
+               if background is not None else {})
+    prior_attempt = max((root / "attempts").glob("[0-9]*"), default=None)
+    if background is not None and (root / "unit-head.json").is_file():
+        # Validate terminal artifacts before starting a new attempt when the
+        # previous worker completed or was interrupted during publication.
+        completion = prior_attempt / "completion.json" if prior_attempt is not None else None
+        if completion is not None and completion.is_file():
+            st.require(st.read(completion)["status"] != "complete", "completed training report is missing")
     try:
         def worker(attempt):
             progress.attempt = attempt
@@ -484,18 +613,20 @@ def run(root, *, every=10):
             progress.emit("verification", "scale-report", 1, 1, "stopped")
             return report
 
-        process.supervise(root, manifest, worker, progress_every=every, format_progress=supervisor_progress)
+        process.supervise(root, manifest, worker, progress_every=every, format_progress=supervisor_progress,
+                          **options)
     except training.TrainingError:
         attempts = sorted((root / "attempts").glob("[0-9]*"))
-        if not attempts or not (attempts[-1] / "completion.json").exists():
+        if not attempts or attempts[-1] == prior_attempt or not (attempts[-1] / "completion.json").exists():
             raise
         failure = st.read(attempts[-1] / "completion.json")
         if failure["reason"] not in ("cumulative wall budget exceeded", "producer RSS budget exceeded",
-                                      "child process group RSS budget exceeded"):
+                                      "child process group RSS budget exceeded", "insufficient free disk capacity"):
             raise
         prefix = verify(root)
         report = resource_stop(manifest, failure, prefix)
-        st.atomic(root / "resource-stop.json", report, once=True)
+        if background is None:
+            st.atomic(root / "resource-stop.json", report, once=True)
         progress.round = prefix["detail"].get("round", 0)
         progress.emit("verification", report["reason"].replace(" ", "-"), 0, 1, "stopped")
         return report

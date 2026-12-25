@@ -7,6 +7,7 @@ import signal
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -140,6 +141,28 @@ class Table32ProcessTests(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "cumulative execution budget exhausted"):
                 process.supervise(root, settings, worker)
 
+    def test_legacy_attempt_receipts_still_charge_a_finite_resume(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = manifest(wall=5)
+            attempt = root / "attempts/0000"
+            provenance = {"manifest_digest": st.digest(settings),
+                          "execution_commit": settings["producer_commit"],
+                          "effective_settings": settings["settings"],
+                          "resource_limits": settings["limits"], "resume_from": None,
+                          "extend_to_200": False, "progress_every": 1, "prior_charged_seconds": 0}
+            budget = {"charged_seconds": 2, "elapsed_seconds": 1.2}
+            st.atomic(attempt / "provenance.json", provenance)
+            st.atomic(attempt / "budget.json", budget)
+            st.atomic(attempt / "completion.json", st.seal({**provenance, **budget,
+                "status": "complete", "exit_status": 0, "reason": None,
+                "peak_resources": {}, "rss_incomplete_samples": 0}))
+            self.assertEqual(verify_attempts(root, settings), 2)
+            process.supervise(root, settings, lambda _: None)
+            resumed = st.read(root / "attempts/0001/completion.json")
+            self.assertEqual(resumed["prior_charged_seconds"], 2)
+            self.assertEqual(verify_attempts(root, settings), 2 + resumed["charged_seconds"])
+
     def test_attempt_budget_can_resume_after_prior_slice_is_exhausted(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -197,6 +220,94 @@ class Table32ProcessTests(unittest.TestCase):
             self.assertGreaterEqual(completion["charged_seconds"], 1)
             self.assertEqual(completion["status"], "complete")
             self.assertEqual(verify_attempts(root, settings), 2)
+
+    def test_hard_kill_during_preparation_leaves_no_numbered_attempt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = manifest(wall=None)
+            with self.assertRaisesRegex(Exception, "requires an explicit unbounded attempt"):
+                process.supervise(root, settings, lambda _: None)
+            write = st.atomic
+
+            def stop_before_initial_progress(path, value, **kwargs):
+                if Path(path).name == "progress.json":
+                    os.kill(os.getpid(), signal.SIGKILL)
+                write(path, value, **kwargs)
+
+            supervisor = os.fork()
+            if supervisor == 0:
+                try:
+                    with patch.object(st, "atomic", side_effect=stop_before_initial_progress):
+                        process.supervise(root, settings, lambda _: None, attempt_wall_seconds=0)
+                finally:
+                    os._exit(1)
+            self.assertEqual(os.waitpid(supervisor, 0)[1], signal.SIGKILL)
+            self.assertTrue((root / "attempts/.preparing-attempt/provenance.json").is_file())
+            self.assertEqual(verify_attempts(root, settings), 0)
+
+            process.supervise(root, settings, lambda _: None, attempt_wall_seconds=0)
+            self.assertEqual([path.name for path in (root / "attempts").iterdir()], ["0000"])
+            self.assertGreater(verify_attempts(root, settings), 0)
+
+    def test_hard_kill_after_completion_before_final_budget_mirror(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = manifest(wall=None)
+            write = st.atomic
+
+            def stop_before_budget_mirror(path, value, **kwargs):
+                if Path(path).name == "budget.json" and "elapsed_seconds" in value:
+                    os.kill(os.getpid(), signal.SIGKILL)
+                write(path, value, **kwargs)
+
+            supervisor = os.fork()
+            if supervisor == 0:
+                try:
+                    with patch.object(st, "atomic", side_effect=stop_before_budget_mirror):
+                        process.supervise(root, settings, lambda _: None, attempt_wall_seconds=0)
+                finally:
+                    os._exit(1)
+            self.assertEqual(os.waitpid(supervisor, 0)[1], signal.SIGKILL)
+            attempt = root / "attempts/0000"
+            self.assertNotIn("elapsed_seconds", st.read(attempt / "budget.json"))
+            charge = st.read(attempt / "completion.json")["charged_seconds"]
+            self.assertEqual(verify_attempts(root, settings), charge)
+
+            process.supervise(root, settings, lambda _: None, attempt_wall_seconds=0)
+            resumed = root / "attempts/0001"
+            self.assertEqual(st.read(resumed / "provenance.json")["prior_charged_seconds"], charge)
+            self.assertGreater(verify_attempts(root, settings), charge)
+            (resumed / "completion.json").unlink()
+            with self.assertRaisesRegex(Exception, "missing attempt completion record"):
+                verify_attempts(root, settings)
+
+    def test_low_disk_capacity_stops_and_records_the_observed_free_space(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = manifest(wall=None)
+            samples = [SimpleNamespace(free=20), SimpleNamespace(free=9)]
+            with patch.object(process.shutil, "disk_usage", side_effect=samples):
+                with self.assertRaisesRegex(Exception, "insufficient free disk capacity"):
+                    process.supervise(root, settings, lambda _: time.sleep(2),
+                                      attempt_wall_seconds=0, min_free_bytes=10)
+            attempt = root / "attempts/0000"
+            self.assertEqual(st.read(attempt / "resources.json")["disk_free_bytes"], 9)
+            self.assertEqual(st.read(attempt / "completion.json")["lowest_disk_free_bytes"], 9)
+            self.assertGreater(verify_attempts(root, settings), 0)
+            process.supervise(root, settings, lambda _: None, attempt_wall_seconds=0, min_free_bytes=10)
+
+    def test_worker_spawn_failure_is_recorded_and_can_resume(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = manifest(wall=None)
+            with patch.object(process.os, "fork", side_effect=OSError("fixture fork failed")):
+                with self.assertRaisesRegex(OSError, "fixture fork failed"):
+                    process.supervise(root, settings, lambda _: None, attempt_wall_seconds=0)
+            attempt = root / "attempts/0000"
+            self.assertEqual(st.read(attempt / "failure.json")["reason"], "fixture fork failed")
+            self.assertEqual(st.read(attempt / "completion.json")["status"], "failed")
+            self.assertGreater(verify_attempts(root, settings), 0)
+            process.supervise(root, settings, lambda _: None, attempt_wall_seconds=0)
 
     def test_invalid_attempt_budget_rejected_without_creating_attempt(self):
         with tempfile.TemporaryDirectory() as temporary:

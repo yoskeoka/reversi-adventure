@@ -1,7 +1,10 @@
 import contextlib
 import io
 import itertools
+import multiprocessing
+import os
 from pathlib import Path
+import signal
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -215,6 +218,135 @@ class Table32CycleOptimizerTests(unittest.TestCase):
         st.atomic(path, state)
         with self.assertRaisesRegex(Exception, "materialization differs"):
             complete(self.driver("tampered", execute=False), self.folder)
+
+    def background_manifest(self, *, target=0.0, prior=None, validation=None):
+        manifest = self.grouped_manifest(10, 14)
+        manifest["scale"] = {"background_training": {"target_mse": target,
+            "prior_states": prior or {}, "validation": validation or {}}}
+        return manifest
+
+    def background_rows(self):
+        for phase in range(10, 15):
+            for split in ("train", "validation"):
+                row = {"features": [model.OFFSETS[16] + 2], "target": 4,
+                       "phase": phase, "canonical_key": f"{split}-{phase}"}
+                (self.folder / f"{split}-{phase}.jsonl").write_bytes(st.blob(row))
+
+    def test_background_progress_and_warm_start_against_frozen_validation(self):
+        self.background_rows()
+        first = self.driver("first", manifest=self.background_manifest())
+        with contextlib.redirect_stdout(io.StringIO()) as progress:
+            self.grouped_learn(first)
+        state_path = first.root / "trained-phases/p10.json"
+        old_state = st.read(state_path)
+        self.assertEqual(old_state["background"]["steps"], 2)
+        self.assertEqual(old_state["background"]["train_rows_seen"], 10)
+        self.assertIn(f"train_rows_seen=10 validation_rows=5 validation_mse={old_state['validation_loss']['mse']:.3f}",
+                      progress.getvalue())
+
+        # The real cycle writes the extracted files inside each immutable trial.
+        (first.root / "extracted").mkdir()
+        for phase in range(10, 15):
+            name = f"validation-{phase}.jsonl"
+            (first.root / "extracted" / name).write_bytes((self.folder / name).read_bytes())
+        prior, validation = table32.training_inputs(first.root, [[10, 11, 12, 13, 14]])
+        next_manifest = self.background_manifest(prior=prior, validation=validation)
+        with contextlib.redirect_stdout(io.StringIO()) as progress:
+            unchanged = self.driver("unchanged", manifest=next_manifest)
+            self.grouped_learn(unchanged)
+        self.assertEqual(progress.getvalue(), "")
+        self.assertEqual(st.read(unchanged.root / "trained-phases/p10.json"), old_state)
+
+        train_path = self.folder / "train-10.jsonl"
+        new_index = model.OFFSETS[16] + 3
+        new_row = {"features": [new_index], "target": 9, "phase": 10, "canonical_key": "new-position"}
+        train_path.write_bytes(train_path.read_bytes() + st.blob(new_row))
+        (self.folder / "validation-10.jsonl").write_bytes(b"")
+        following = self.driver("following", manifest=next_manifest)
+        with contextlib.redirect_stdout(io.StringIO()) as progress:
+            result = self.grouped_learn(following)
+        initialized = st.read(following.root / "units/0000000.json")["value"]
+        self.assertEqual(initialized["weights"], [old_state["weights"][0], 0.0])
+        self.assertEqual(initialized["m"], [0.0, 0.0])
+        self.assertEqual(initialized["v"], [0.0, 0.0])
+        self.assertEqual(initialized["alpha"], 300.0)
+        self.assertIsNone(initialized["best_validation_mse"])
+        self.assertEqual(initialized["step"], 0)
+        self.assertEqual(initialized["validation_sha256"], old_state["validation_sha256"])
+        self.assertIn("step=3 train_unique=6 train_rows_seen=16 validation_rows=5", progress.getvalue())
+        self.assertIn("step=4 train_unique=6 train_rows_seen=22 validation_rows=5", progress.getvalue())
+        self.assertEqual(self.grouped_learn(self.driver("following", manifest=next_manifest, execute=False)), result)
+
+        new_row["canonical_key"] = "validation-10"
+        train_path.write_bytes(st.blob(new_row))
+        with self.assertRaisesRegex(Exception, "frozen validation overlaps training"):
+            self.grouped_learn(self.driver("overlap", manifest=next_manifest))
+
+    def test_background_killed_before_and_after_commit(self):
+        self.background_rows()
+        manifest = self.background_manifest()
+        with contextlib.redirect_stdout(io.StringIO()):
+            uninterrupted = self.grouped_learn(self.driver("uninterrupted", manifest=manifest))
+        for committed in (False, True):
+            name = f"killed-{committed}"
+
+            def worker():
+                atomic = st.atomic
+
+                def interrupt(path, value, **kwargs):
+                    atomic(path, value, **kwargs)
+                    if ((not committed and path.name == "0000001.json")
+                            or (committed and path.name == "unit-head.json" and value["count"] == 2)):
+                        os.kill(os.getpid(), signal.SIGKILL)
+
+                with patch.object(st, "atomic", interrupt):
+                    self.grouped_learn(self.driver(name, manifest=manifest))
+
+            process = multiprocessing.get_context("fork").Process(target=worker)
+            process.start()
+            process.join(10)
+            if process.is_alive():
+                process.kill()
+                process.join()
+            self.assertEqual(process.exitcode, -signal.SIGKILL)
+            resumed = self.driver(name, manifest=manifest)
+            with contextlib.redirect_stdout(io.StringIO()) as progress:
+                self.assertEqual(self.grouped_learn(resumed), uninterrupted)
+            self.assertEqual("step=1 " in progress.getvalue(), not committed)
+            self.assertIn("step=2 ", progress.getvalue())
+            state = resumed.root / "trained-phases/p10.json"
+            self.assertEqual(state.read_bytes(), (self.base / "uninterrupted/trained-phases/p10.json").read_bytes())
+
+        head = st.read(resumed.root / "unit-head.json")
+        (resumed.root / "units" / f"{head['count'] - 1:07d}.json").unlink()
+        with self.assertRaisesRegex(Exception, "missing or invalid committed unit prefix"):
+            self.grouped_learn(self.driver(name, manifest=manifest))
+
+    def test_background_absolute_target_uses_post_update_validation(self):
+        self.background_rows()
+        driver = self.driver("target", manifest=self.background_manifest(target=12.0))
+        with contextlib.redirect_stdout(io.StringIO()) as progress:
+            _, diagnostics, _ = self.grouped_learn(driver)
+        result = diagnostics[0]
+        self.assertEqual(result["optimizer_steps"], 1)
+        self.assertEqual(result["optimizer_stop_reason"], "target-mse")
+        mse = result["float_validation"]["mse"]
+        self.assertIn(f"validation_mse={mse:.3f} target_mse=12.000 mse_gap={mse - 12.0:.3f}", progress.getvalue())
+
+    def test_background_steps_are_cumulative_across_phase_groups(self):
+        self.background_rows()
+        manifest = self.background_manifest()
+        manifest["settings"]["target_phases"].append(15)
+        row = {"features": [model.OFFSETS[16] + 2], "target": 4,
+               "phase": 15, "canonical_key": "validation-15"}
+        (self.folder / "validation-15.jsonl").write_bytes(st.blob(row))
+        (self.folder / "train-15.jsonl").write_bytes(st.blob({**row, "canonical_key": "train-15"}))
+        with contextlib.redirect_stdout(io.StringIO()) as progress:
+            self.grouped_learn(self.driver("multiple", manifest=manifest))
+        self.assertEqual([line.split()[1:3] for line in progress.getvalue().splitlines()], [
+            ["phase=10-14", "step=1"], ["phase=10-14", "step=2"],
+            ["phase=15-15", "step=3"], ["phase=15-15", "step=4"],
+        ])
 
 
 if __name__ == "__main__":

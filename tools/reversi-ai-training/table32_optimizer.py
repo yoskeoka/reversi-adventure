@@ -75,8 +75,9 @@ def loss(rows, weights, *, integer=False):
             "mae": absolute / len(rows) if rows else None}
 
 
-def initial_state(rows, validation_rows=(), *, phase, reverse_index=None, max_steps=MAX_STEPS):
-    """Zero-initialize one phase.  A missing train phase is a hard stop."""
+def initial_state(rows, validation_rows=(), *, phase, reverse_index=None, max_steps=MAX_STEPS,
+                  previous=None):
+    """Initialize Adam for one dataset, optionally retaining shared weights."""
     rows, validation_rows = _rows(rows), _rows(validation_rows)
     if not rows:
         raise ValueError("training-phase-unavailable")
@@ -98,16 +99,22 @@ def initial_state(rows, validation_rows=(), *, phase, reverse_index=None, max_st
             counts[index] = counts.get(index, 0) + 1
             counts[other] = counts.get(other, 0) + 1
     indices = sorted(counts)
+    weights = {}
+    if previous is not None:
+        if previous["phase"] != phase:
+            raise ValueError("warm-start phase mismatch")
+        old_weights = dict(zip(previous["indices"], previous["weights"]))
+        weights = {index: old_weights[index] for index in indices if index in old_weights}
     return {"schema": "table32-adam-state-v1", "phase": phase, "step": 0,
             "max_steps": max_steps, "alpha": 300.0, "best_validation_mse": None,
             "worse_count": 0, "lr_worse_count": 0, "complete": False,
             "stop_reason": None, "validation_status": "available" if validation_rows else "validation-unavailable",
             "train_sha256": state_digest(rows), "validation_sha256": state_digest(validation_rows),
             "indices": indices, "reverse": [reverse[i] for i in indices],
-            "weights": [0.0] * len(indices), "m": [0.0] * len(indices),
+            "weights": [weights.get(i, 0.0) for i in indices], "m": [0.0] * len(indices),
             "v": [0.0] * len(indices), "counts": [counts[i] for i in indices],
             "capped_counts": [min(50, counts[i]) for i in indices],
-            "train_loss": loss(rows, {}), "validation_loss": loss(validation_rows, {}),
+            "train_loss": loss(rows, weights), "validation_loss": loss(validation_rows, weights),
             "predecessor_sha256": None}
 
 
@@ -199,6 +206,22 @@ def train_step(state, rows, validation_rows=()):
     if step >= result["max_steps"]:
         result["complete"], result["stop_reason"] = True, "step-limit"
     return result
+
+
+def background_step(state, rows, validation_rows, target_mse):
+    """Measure the persisted weights after each Adam update in disc units."""
+    following = train_step(state, rows, validation_rows)
+    if following["step"] == state["step"]:
+        return following
+    weights = dict(zip(following["indices"], following["weights"]))
+    following["train_loss"] = loss(rows, weights)
+    following["validation_loss"] = loss(validation_rows, weights)
+    following["background"]["steps"] += 1
+    following["background"]["global_step"] += 1
+    following["background"]["train_rows_seen"] += len(rows)
+    if following["validation_loss"]["mse"] <= target_mse:
+        following["complete"], following["stop_reason"] = True, "target-mse"
+    return following
 
 
 def train_phase(rows, validation_rows=(), *, phase, state=None, on_checkpoint=None,

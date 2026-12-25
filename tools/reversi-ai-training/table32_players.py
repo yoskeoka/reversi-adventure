@@ -275,6 +275,35 @@ class Player(rf.Candidate):
                                          expected_evaluator=getattr(self,"evaluator","trained"))
 
 
+def paired_candidate_provider(driver, pins, partial):
+    """Start each candidate lazily with the same search policy and S0 fallback."""
+    instances = {}
+    settings = driver.m["settings"]
+    evaluator = "trained-table32-partial" if partial else "trained-table32"
+
+    def close():
+        for player in instances.values():
+            player.close()
+        instances.clear()
+
+    def choose(kind, identifier, board, side, config):
+        st.require(driver.execute, "offline replay attempted to start a candidate")
+        if kind not in instances:
+            player_pins = pins[kind]
+            effective = {**config, "time_limit_ms": settings["time_limit_ms"],
+                         "node_limit": settings["node_limit"]}
+            log = driver.attempt / "decisions.jsonl" if driver.attempt else None
+            instances[kind] = Player(
+                player_pins["executable"]["path"], player_pins["artifact"]["path"], effective,
+                settings["decision_timeout_seconds"], evaluator=evaluator, log=log,
+                expected_pins=player_pins,
+                fallback_artifact=player_pins["fallback"]["path"] if partial else None)
+        return instances[kind].decision(identifier, board, side)
+
+    driver.close_players = close
+    return choose
+
+
 def verify_query(query, saved, runtime, timeout):
     st.require(saved.get("query") == query, "full-solve query differs")
     board, side = query["board"], query["side"]
