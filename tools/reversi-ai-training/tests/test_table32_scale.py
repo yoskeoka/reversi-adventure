@@ -236,6 +236,58 @@ class ScaleTests(unittest.TestCase):
         with self.assertRaisesRegex(training.TrainingError, "scale phase grouping differs"):
             self.verify()
 
+    def test_middle_late_run_exports_all_fifty_phases_and_excludes_terminals(self):
+        self.config.update(phase_start=10, phase_end=59)
+        self.config["rounds"] = [round_settings(1, [
+            {**shard("train", 100, 10), "seed_end": 102},
+            shard("validation", 102, 10),
+            shard("test", 103, 10),
+        ])]
+        manifest = self.prepare()
+        self.assertEqual(manifest["fixed"], [None])
+        with mock.patch.object(scale, "match_round", side_effect=RuntimeError("fixture pause before matches")):
+            with self.assertRaisesRegex(RuntimeError, "fixture pause before matches"):
+                self.run_scale(FixtureSearch())
+        verified = self.verify()
+        self.assertEqual(verified["outcome"], "saved-prefix-verified")
+        self.assertEqual(verified["games_generated"], 4)
+
+        candidate_path, = self.root.glob("round-*/trial-*/candidate-artifact.json")
+        report = st.read(candidate_path.with_name("report.json"))
+        groups = [list(range(start, start + 5)) for start in range(10, 60, 5)]
+        self.assertEqual([group["phases"] for group in report["phases"]], groups)
+        artifact = st.read(candidate_path)
+        table32.model.validate_partial_artifact(artifact)
+        weights = artifact["weights"]
+        self.assertEqual(set(weights), {str(phase) for phase in range(10, 60)})
+        for group in groups:
+            for phase in group[1:]:
+                self.assertEqual(weights[str(phase)], weights[str(group[0])])
+
+        games = {}
+        for path in self.root.glob("round-*/shard-*/units/*.json"):
+            saved = st.read(path)
+            if saved["phase"] == "generation" and "decisions" in saved["value"]:
+                game = saved["value"]
+                games[game["spec"]["seed"]] = (game, st.read(path.parents[1] / "manifest.json")["settings"])
+        full, full_settings = games[100]
+        early, early_settings = games[101]
+        self.assertEqual(full["terminal_board"].count("."), 0)
+        self.assertGreater(early["terminal_board"].count("."), 0)
+        for game, settings in ((full, full_settings), (early, early_settings)):
+            self.assertEqual(game["score_contract"], "winner-empty-v1")
+            rows = inputs.replay_game(game, limits=settings)
+            self.assertEqual(rows[0]["phase"], 10)
+            self.assertEqual(rows[-1]["phase"], 59 - game["terminal_board"].count("."))
+            for row in rows:
+                self.assertNotEqual(row["board"], game["terminal_board"])
+                self.assertEqual(row["target"], training.terminal_score(game["terminal_board"], row["side"]))
+            passes = [index for index, decision in enumerate(game["decisions"]) if decision["move"] == "pass"]
+            if game is early:
+                self.assertTrue(passes)
+            for index in passes:
+                self.assertEqual(rows[index]["phase"], rows[index + 1]["phase"])
+
     def test_legacy_manifest_prepares_a_legacy_trial(self):
         self.config["rounds"][0]["shards"] = []
         manifest = self.prepare()

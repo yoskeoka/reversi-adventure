@@ -1103,14 +1103,14 @@ producer/build commitの一致を要求しない。保存済み0054/0056は元ru
 
 新しい scale run は10–59を10–14、15–19、…、55–59の10区間で学習する。
 同一区間の整数表を各phaseへ書き出す。0–9は検証済みの0058ラベルから手ごとに学習する。
-例えば初回の時間・RSS計測に14–16を指定すると、14と15–16を別々に学習する。
+範囲の指定が14–16なら、14と15–16を別々に学習する。
 各phaseの局面・局数下限はそのまま適用する。
 
 以下は10–59の設定例。trainの累積下限はphaseごとに64 → 256 → 1,024、
 validationとtestは各32とする。全60枠を学習するには、設定生成前に
 `TABLE32_PHASE_START=0` と、検証済みの固定コーパス・ラベルrootの絶対パスを
 `TABLE32_FIXED_CORPUS`、`TABLE32_FIXED_LABELS` に設定する。
-資源予算は例示値。最初の区間を試す場合は `TABLE32_PHASE_END=14` を指定する。
+資源予算は例示値。phase 10–59 の本番手順は後述の0079を参照する。
 
 ```bash
 # PR が main に入った後、最新 main のクリーンな checkout で実行する。
@@ -1206,6 +1206,104 @@ done
 進捗の学習と整数化の区間先頭、更新・提案の完了数、`elapsed` で時間を確認する。
 試行ごとの `attempts/*/resources.json` の `peaks` でproducerと子プロセスの
 ピークRSSを確認する。全教師行の抽出と走査にかかる時間とRSSも含めて測る。
+
+### 0079 phase 10–59 の本番学習
+
+本番は [設定雛形](fixtures/table32-middle-late-production.json) から始める。
+phase 10–59 を10区間で学習し、各区間の同じ整数表を全50枠へ出力する。
+各splitの prefix 10 で phase 10 に到達し、prefix 24・40 で中終盤の開始局面を増やす。
+train の累積下限は64→256→1,024、validation/test は各32で、各phaseの局面数と
+採用局数の両方に適用する。教師は S0 で深さ11、空き20以下は完全読み。
+候補の S0 戦は深さ4・完全読みなしで20局行い、10点以上なら同一候補で200局まで延長する。
+最初の段階から本番予算と比較判定に含める。
+
+#### 入力と予算を固定する
+
+以下は Bash で実行する。最新 main のクリーンな Adventure checkout に入り、
+`TABLE32_BUNDLE` に checkout 外の新規絶対パスを指定する。
+`TABLE32_WALL_SECONDS`、`TABLE32_PRODUCER_RSS_KIB`、`TABLE32_CHILD_RSS_KIB`、
+`TABLE32_DISK_BYTES` には operator が決めた正の上限を指定する。
+`TABLE32_EXPOSURE_FILES` は既知の対局露出 JSONL の絶対パスを並べた JSON 配列。
+実在する0018予約キーがあれば `TABLE32_RESERVATION_FILE` に絶対パスを指定する。
+局数の上限と各 round の生成枠は `prepare` の前に `settings.json` で確認・調整する。
+半開 seed 範囲を split 間で重ねず、各 split の prefix 10 を確保する。
+
+```bash
+set -euo pipefail
+bundle="${TABLE32_BUNDLE:?}"
+: "${TABLE32_DISK_BYTES:?}"
+root="$bundle/run"
+script=tools/reversi-ai-training/table32_scale.py
+baseline=models/trained/0019-20261020-02.json
+test -z "$(git status --porcelain)"
+mkdir "$bundle"
+
+cargo build --locked --release -p reversi-ai --bin reversi-ai-cli 2>&1 | tee "$bundle/build.log"
+install -m 0555 target/release/reversi-ai-cli "$bundle/reversi-ai-cli"
+commit="$(git rev-parse HEAD)"
+{
+  printf 'source_commit=%s\nbuild=%s\n' "$commit" 'cargo build --locked --release -p reversi-ai --bin reversi-ai-cli'
+  rustc -Vv
+  cargo -V
+  python3 -V
+  cargo metadata --locked --no-deps --format-version 1 \
+    | jq -r '.packages[] | select(.name == "reversi-ai") | .name + " " + .version'
+  sha256sum "$bundle/reversi-ai-cli" "$baseline"
+} > "$bundle/build-identity.txt"
+printf '%s\n' "$TABLE32_DISK_BYTES" > "$bundle/disk-limit-bytes"
+
+jq --arg cli "$bundle/reversi-ai-cli" --arg commit "$commit" \
+  --arg reserved "${TABLE32_RESERVATION_FILE:-}" --argjson exposure "${TABLE32_EXPOSURE_FILES:?}" \
+  --argjson wall "${TABLE32_WALL_SECONDS:?}" --argjson producer "${TABLE32_PRODUCER_RSS_KIB:?}" \
+  --argjson child "${TABLE32_CHILD_RSS_KIB:?}" '
+    .candidate_executable = $cli | .candidate_source_commit = $commit
+    | .reserved_opening_keys = (if $reserved == "" then null else $reserved end)
+    | .exclude_exposure_keys = $exposure | .budgets.wall_seconds = $wall
+    | .budgets.producer_rss_kib = $producer | .budgets.child_rss_kib = $child
+  ' tools/reversi-ai-training/fixtures/table32-middle-late-production.json > "$bundle/settings.json"
+
+jq -e '.phase_start == 10 and .phase_end == 59
+    and .fixed_opening_corpus == null and .fixed_opening_labels == null' "$bundle/settings.json"
+sha256sum "$bundle/settings.json" >> "$bundle/build-identity.txt"
+python3 "$script" prepare --run-root "$root" --config "$bundle/settings.json" 2>&1 | tee "$bundle/prepare.log"
+```
+
+#### 起動・中断・復元
+
+```bash
+python3 "$script" run --run-root "$root" 2>&1 | tee -a "$bundle/run.log"
+# Ctrl+C で中断した場合、budget と入力が同じなら残りを再開する。
+# python3 "$script" resume --run-root "$root" 2>&1 | tee -a "$bundle/run.log"
+python3 "$script" verify --run-root "$root" 2>&1 | tee "$bundle/verify.log"
+```
+
+進捗の既定は10単位ごと。各単位を記録する場合は `--progress-every 1` を追加する。
+`du -s -B1 "$bundle"` で保管容量を監視し、確保した quota または上限に達する前に中断する。
+中断時の `saved-prefix-verified` は検証済みの再開位置を返す。`resource-budget` は
+壁時計/RSS、`game-budget` は局数の枯渇を示す。`shards-exhausted` は不足 phase/split を満たす
+追加枠の枯渇、`no-unique-growth` は局面の純増停止を示す。
+予算や設定を変更する場合は新規 root を使い、互換な完了 shard を上記の再利用手順で引き継ぐ。
+
+バックアップには bundle 全体と、manifest が参照する checkout、予約・露出 JSONL、
+再利用 shard と照合用 checkout を含める。停止後にファイルの SHA-256 一覧を作成する。
+復元先で manifest に記録された絶対パスを戻し、SHA-256 を照合してから `verify` する。
+producer の異なる shard を引き継ぐ場合は元の checkout の source digest に加え、同じ
+教師バイナリと設定、score契約、予約、receipt を照合する。
+
+#### 実績と0080への引き渡し
+
+`run.log` の stage と `elapsed_seconds` から教師生成、抽出、学習、整数化、
+対局、検証の時間を測る。復元後の `verify` は別に計時する。
+`attempts/*/completion.json` から累積の実行時間とピークRSSを、bundle の
+`du -s -B1` から保管容量を記録する。比較前に停止した試行も停止理由と使用量を残す。
+区間・phase・split 別の件数と MAE/MSE は上記の報告抽出例で確認する。
+50手分を10区間で最適化する回数の差と、教師生成を含む総時間を別々に報告する。
+
+0080には root の manifest・最終報告・verify ログに加え、採用判定対象の
+`round-NNN/trial-NNN` の manifest・候補・学習報告・オフライン receipt・学習露出、
+同じ round の `match` の比較候補・報告・オフライン receipt・累積と対局由来の露出キーを、
+CLI/S0 の digest と各ファイルの SHA-256 とともに渡す。
+例と準備検証の記録は [0079 運用準備記録](../../docs/references/table32-middle-late-training-readiness.md) を参照する。
 
 ### 0060 の候補を個別に診断する
 

@@ -1,0 +1,114 @@
+{
+  "candidate_executable": "/absolute/path/to/frozen/reversi-ai-cli",
+  "candidate_source_commit": "REPLACE_WITH_BUILD_COMMIT",
+  "phase_start": 10,
+  "phase_end": 59,
+  "seed": 2026110102,
+  "max_steps": 1000,
+  "max_proposals": 1000,
+  "no_growth_shards": 3,
+  "reserved_opening_keys": null,
+  "exclude_exposure_keys": [],
+  "budgets": {
+    "games": 10368,
+    "wall_seconds": 3600,
+    "producer_rss_kib": 262144,
+    "child_rss_kib": 1572864
+  },
+  "rounds": [
+    {
+      "minimum_rows": {
+        "train": 64,
+        "validation": 32,
+        "test": 32
+      },
+      "minimum_games": {
+        "train": 64,
+        "validation": 32,
+        "test": 32
+      },
+      "shards": [
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600000, "seed_end": 600032},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600032, "seed_end": 600064},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600064, "seed_end": 600096},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600096, "seed_end": 600128},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 600128, "seed_end": 600160},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 600160, "seed_end": 600192},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 600192, "seed_end": 600224},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 600224, "seed_end": 600256},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 600256, "seed_end": 600288},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 600288, "seed_end": 600320},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 600320, "seed_end": 600352},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 600352, "seed_end": 600384}
+      ]
+    },
+    {
+      "minimum_rows": {
+        "train": 256,
+        "validation": 32,
+        "test": 32
+      },
+      "minimum_games": {
+        "train": 256,
+        "validation": 32,
+        "test": 32
+      },
+      "shards": [
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600384, "seed_end": 600448},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600448, "seed_end": 600512},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600512, "seed_end": 600576},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600576, "seed_end": 600640},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600640, "seed_end": 600704},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600704, "seed_end": 600768},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600768, "seed_end": 600832},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 600832, "seed_end": 600896},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 600896, "seed_end": 600928},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 600928, "seed_end": 600960},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 600960, "seed_end": 600992},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 600992, "seed_end": 601024},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 601024, "seed_end": 601056},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 601056, "seed_end": 601088},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 601088, "seed_end": 601120},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 601120, "seed_end": 601152}
+      ]
+    },
+    {
+      "minimum_rows": {
+        "train": 1024,
+        "validation": 32,
+        "test": 32
+      },
+      "minimum_games": {
+        "train": 1024,
+        "validation": 32,
+        "test": 32
+      },
+      "shards": [
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 601152, "seed_end": 601280},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 601280, "seed_end": 601408},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 601408, "seed_end": 601536},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 601536, "seed_end": 601664},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 601664, "seed_end": 601792},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 601792, "seed_end": 601920},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 601920, "seed_end": 602048},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 602048, "seed_end": 602176},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 602176, "seed_end": 602304},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 602304, "seed_end": 602432},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 602432, "seed_end": 602560},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 602560, "seed_end": 602688},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 602688, "seed_end": 602816},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 602816, "seed_end": 602944},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 602944, "seed_end": 603072},
+        {"split": "train", "prefix_lengths": [10, 24, 40], "seed_start": 603072, "seed_end": 603200},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 603200, "seed_end": 603232},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 603232, "seed_end": 603264},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 603264, "seed_end": 603296},
+        {"split": "validation", "prefix_lengths": [10, 24, 40], "seed_start": 603296, "seed_end": 603328},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 603328, "seed_end": 603360},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 603360, "seed_end": 603392},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 603392, "seed_end": 603424},
+        {"split": "test", "prefix_lengths": [10, 24, 40], "seed_start": 603424, "seed_end": 603456}
+      ]
+    }
+  ]
+}
