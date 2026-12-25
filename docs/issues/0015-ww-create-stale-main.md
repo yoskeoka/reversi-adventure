@@ -38,3 +38,11 @@ version 0.5.5。作成成功を示す `Created worktree at ...` が出力され�
 `ww cd plan/strategic-genetic-optimization` が返した新規 worktree を
 `git merge --ff-only origin/main` で `d838a6a` に更新してから計画を編集した。
 raw Git による worktree・branch 作成は行わず、作業への影響は基点の再同期のみ。
+
+2026-12-26、workspace root で `ww create --repo reversi-adventure plan/table32-phase10-scoring`
+を実行した。実行ファイルは `/home/linuxbrew/.linuxbrew/bin/ww`、version 0.6.3。
+通常の成功出力 `Created worktree at ... (branch: plan/table32-phase10-scoring)` を返したが、
+期待した PR #394 を含む `c82d2fa` に対し、作成時の基点は更新前の `72ac299` だった。
+`ww cd plan/table32-phase10-scoring` で入った先で `git fetch origin main` と
+`git merge --ff-only origin/main` を実行し、計画編集前に `c82d2fa` に更新した。
+作成の raw Git 代替は用いず、影響は基点の再同期のみ。
