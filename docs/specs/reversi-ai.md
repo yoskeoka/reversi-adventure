@@ -2917,6 +2917,29 @@ canonical board-and-sideを照合し、同じ局面をtrainから除外する。
 区間学習でも固定序盤は各phaseで個別に学習する。固定ゼロのphase 0は従来の
 `opening_coverage` に限り、固定ラベルで学習するphase 0には適用しない。
 
+### Phase 10 固定局面の採点 (0078)
+
+標準初期盤から10 placementsで到達する局面を、検証済み phase 9 frontier から
+合法展開する。強制パス・終局・D4正規化は固定序盤と同じ規則を使う。
+phase 10 コーパスは別 root に保存し、独立した座標走査で全件照合する。
+manifest に件数、終局数、shard の ID 範囲と digest を保存する。
+ID の連番は6桁以上とし、数値順で扱う。
+
+採点は手番側の推定石差を保存し、終局は winner-empty-v1 の確定石差を使う。
+固定 seed で選んだ局面を、定跡無効の Egaroucid 7.8.1 level 21 を参照として
+比較する。同じ局面で根の差、全合法候補の値、参照最善集合との一致と regret、
+実バッチの時間・処理件数・失敗・RSS・保存容量を記録する。本番設定と開始は
+operator が決める。計測結果と本番 label root は分ける。
+
+本番 manifest はコーパス・エンジン・探索設定・バッチ設定を固定し、実行記録に
+選択範囲、並列度、資源制限を保存する。完成済みバッチは原子的に公開し、再実行時に
+照合して再利用する。異なる採点設定には新しい root を使う。
+`verify --complete` は phase 10 の全 ID、校正、digest をエンジン起動なしで照合する。
+進捗は `table32 phase=10 unit=UNIT completed=N total=T elapsed_seconds=S status=STATUS elapsed=DURATION`
+で出す。completed は公開済み局面数、total は指定範囲の局面数。
+`--progress-every` の既定は1、運用スクリプトは128。開始・停止・完了は常時出す。
+phase 10 の採点成果物は0058の入力・学習および実行用辞書から独立して扱う。
+
 ### 固定序盤スコアの直接参照
 
 table32 は `model`（既定）と `dictionary` の序盤評価方式を選べる。

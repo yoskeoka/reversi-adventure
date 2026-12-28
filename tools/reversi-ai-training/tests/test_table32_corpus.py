@@ -78,6 +78,16 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual((completed.read_bytes(), completed.stat().st_mtime_ns), before)
         self.assertEqual([call.args[2] for call in reopened.call_args_list], [1])
 
+    def test_phase10_shard_crosses_six_digit_id_boundary(self):
+        offset = 999424
+        shard = corpus._shard(10, corpus.PHASE10_COUNT, offset)
+        self.assertEqual(shard["first_id"], "p10-999424")
+        self.assertEqual(shard["last_id"], "p10-1003519")
+        self.assertEqual(corpus._position_id(10, 1000000), "p10-1000000")
+        shards = list(corpus._shards_through(10, "a" * 64))
+        self.assertEqual({entry["phase"] for entry in shards}, {10})
+        self.assertEqual(sum(entry["count"] for entry in shards), corpus.PHASE10_COUNT)
+
     def test_digest_and_semantic_validation(self):
         manifest = self.generate()
         shard = manifest["shards"][0]
