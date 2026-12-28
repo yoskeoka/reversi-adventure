@@ -7,9 +7,13 @@ from concurrent.futures import ThreadPoolExecutor
 import gzip
 from itertools import combinations
 import math
+import os
 from pathlib import Path
+import platform
 import random
+import signal
 import statistics
+import subprocess
 import tempfile
 import time
 
@@ -43,11 +47,26 @@ def measure_batch(queries, manifest):
         problem.write_text("\n".join(problems) + "\n", encoding="ascii")
         command = ["/usr/bin/time", "-f", "%M", "-o", str(rss), *labels._console_args(manifest, problem)]
         started = time.monotonic()
-        proc = labels.oracle.run_external(command, cwd=Path(manifest["runtime"]["working_directory"]),
-                                          timeout=manifest["settings"]["timeout_seconds"])
+        timeout = manifest["settings"]["timeout_seconds"]
+        with subprocess.Popen(command, cwd=manifest["runtime"]["working_directory"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              start_new_session=True) as proc:
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except BaseException as error:
+                # GNU time wraps the Console, so stop its entire process group.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.communicate()
+                if isinstance(error, subprocess.TimeoutExpired):
+                    raise ValueError(f"Oracle batch timed out after {timeout}s") from error
+                raise
         elapsed = time.monotonic() - started
-        labels.require("[ERROR]" not in proc.stderr and "[FATAL]" not in proc.stderr, proc.stderr.strip())
-        return proc.stdout, elapsed, int(rss.read_text())
+        labels.require(proc.returncode == 0, f"Oracle batch failed with exit {proc.returncode}: {stderr.strip()}")
+        labels.require("[ERROR]" not in stderr and "[FATAL]" not in stderr, stderr.strip())
+        return stdout, elapsed, int(rss.read_text())
 
 
 def measure(records, manifest, jobs, *, children=0):
@@ -174,6 +193,7 @@ def main():
         result = measure(records, manifest, args.jobs, children=args.children)
         report = {
             "corpus_digest": identity["digest"], "seed": args.seed, "jobs": args.jobs,
+            "system": platform.platform(),
             "manifest": manifest, "calibration": calibration, "sample": records, **result,
         }
         if args.reference:

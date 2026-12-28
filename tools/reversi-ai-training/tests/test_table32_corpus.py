@@ -84,7 +84,7 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(shard["first_id"], "p10-999424")
         self.assertEqual(shard["last_id"], "p10-1003519")
         self.assertEqual(corpus._position_id(10, 1000000), "p10-1000000")
-        shards = list(corpus._shards_through(10, "a" * 64))
+        shards = list(corpus._shards_through(10))
         self.assertEqual({entry["phase"] for entry in shards}, {10})
         self.assertEqual(sum(entry["count"] for entry in shards), corpus.PHASE10_COUNT)
 

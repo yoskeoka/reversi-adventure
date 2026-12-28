@@ -80,8 +80,8 @@ def _position_id(phase, offset):
     return f"p{phase:02d}-{offset:06d}"
 
 
-def _phase_counts(last_phase, frontier_digest=None):
-    if frontier_digest is not None:
+def _phase_counts(last_phase):
+    if last_phase == 10:
         return {10: PHASE10_COUNT}
     return dict(enumerate(PHASE_COUNTS[:last_phase + 1]))
 
@@ -97,8 +97,8 @@ def _shard(phase, count, offset):
     }
 
 
-def _shards_through(last_phase, frontier_digest=None):
-    for phase, count in _phase_counts(last_phase, frontier_digest).items():
+def _shards_through(last_phase):
+    for phase, count in _phase_counts(last_phase).items():
         for offset in range(0, count, SHARD_SIZE):
             yield _shard(phase, count, offset)
 
@@ -128,7 +128,7 @@ def read_manifest(root):
     if frontier_digest is not None:
         st.require(_has_sha256(frontier_digest) and len(phases) == 1, "invalid phase 9 frontier identity")
     last_phase = 10 if frontier_digest else len(phases) - 1
-    expected_shards = list(_shards_through(last_phase, frontier_digest))
+    expected_shards = list(_shards_through(last_phase))
     shards = manifest.get("shards")
     st.require(isinstance(shards, list) and len(shards) == len(expected_shards),
                "invalid corpus shard inventory")
@@ -186,7 +186,7 @@ def iter_shard(root, shard):
 
 
 def _manifest(last_phase, shards, frontier_digest=None):
-    counts = _phase_counts(last_phase, frontier_digest)
+    counts = _phase_counts(last_phase)
     manifest = {
         "version": VERSION,
         "rules": RULES,
@@ -281,8 +281,10 @@ def _phase9_frontier(root):
 def generate(root, enumerator, last_phase, *, attempt, progress_every=1, phase9_root=None, frontier_digest=None):
     """Replay saved shard prefix and append immutable completed shards."""
     root, enumerator = Path(root), Path(enumerator).resolve(strict=True)
+    st.require((last_phase == 10) == bool(phase9_root) == bool(frontier_digest),
+               "phase 10 generation requires the phase 9 frontier and its manifest digest")
     started = time.monotonic()
-    shards = list(_shards_through(last_phase, frontier_digest))
+    shards = list(_shards_through(last_phase))
     saved = _saved(root, shards)
     complete = len(saved)
     prior = _phase9_frontier(phase9_root) if phase9_root else b""
@@ -290,7 +292,7 @@ def generate(root, enumerator, last_phase, *, attempt, progress_every=1, phase9_
     _attempt_progress(attempt, phase, complete, len(shards))
     _progress(started, phase, "shard", complete, len(shards), "started")
     try:
-        for phase in _phase_counts(last_phase, frontier_digest):
+        for phase in _phase_counts(last_phase):
             units = [shard for shard in shards if shard["phase"] == phase]
             _attempt_progress(attempt, phase, complete, len(shards))
             if all(_checkpoint(root, shard).exists() for shard in units):

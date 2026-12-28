@@ -1,6 +1,7 @@
 """Check phase 10 comparison scores from the root player's perspective."""
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -49,3 +50,17 @@ class Phase10ComparisonTests(unittest.TestCase):
         self.assertEqual(result["max_regret"], 3)
         self.assertEqual(result["order_matches"], 0)
         self.assertEqual(result["candidate_pairs"], 2)
+
+    def test_batch_timeout_stops_wrapped_console(self):
+        with tempfile.TemporaryDirectory() as directory:
+            solver = Path(directory) / "console"
+            solver.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+            solver.chmod(0o755)
+            manifest = {
+                "runtime": {"working_directory": directory, "binary": {"path": str(solver)}},
+                "settings": benchmark.labels._settings(4, 1, 25, 1, 1, 0),
+            }
+            board = "." * 27 + "WB......BW" + "." * 27
+            queries = benchmark.labels._queries([("test", board, "B")])
+            with self.assertRaisesRegex(ValueError, "timed out after 1s"):
+                benchmark.measure_batch(queries, manifest)

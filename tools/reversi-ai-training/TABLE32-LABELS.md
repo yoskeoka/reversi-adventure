@@ -115,7 +115,8 @@ corpus_tool=tools/reversi-ai-training/table32_corpus.py
 phase9=data/table32-opening-corpus
 export PHASE10_CORPUS_ROOT=/absolute/path/phase10-corpus
 python3 "$corpus_tool" generate --enumerator "$enumerator" --last-phase 10 \
-  --phase9-root "$phase9" --root "$PHASE10_CORPUS_ROOT" --progress-every 128
+  --phase9-root "$phase9" --root "$PHASE10_CORPUS_ROOT" --progress-every 128 \
+  --producer-rss-kib 524288
 python3 "$corpus_tool" verify --enumerator "$enumerator" \
   --phase9-root "$phase9" --root "$PHASE10_CORPUS_ROOT"
 
@@ -126,7 +127,9 @@ bash "$operator" /absolute/path/phase10-benchmark-level21 benchmark "$receipt" \
 ```
 
 比較には同じ seed と件数を使う。測定先にはコーパス ID、手番、root と指定範囲の全合法候補の
-探索出力を JSON で保存する。候補値は着手後の相手視点を反転して比較する。
+探索出力を JSON で保存する。候補測定に `--reference /absolute/path/benchmark.json`
+を追加すると、同じ100局面の level 21 参照に対する MAE、符号、着手一致、regret、
+候補間の順位一致を集計する。候補値は着手後の相手視点を反転して比較する。
 GNU `/usr/bin/time` の最大 RSS は単一 Console の値で、並列実行時は全体の資源も確認する。
 保存容量の近似値は圧縮済み測定バッチの合計。初期化を含む wall time と Console の
 探索時間を別々に比較する。
