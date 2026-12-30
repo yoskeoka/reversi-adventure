@@ -102,3 +102,40 @@ table32 phase=00 unit=000000 completed=1 total=1 elapsed_seconds=1.000 status=sa
 本番ラベルの `manifest.json`、`calibration.json`、`batches/*.json.gz` を version/level が分かるディレクトリに保存する。時間と予算の根拠が必要なときは `slices/` の receipts と `estimate` の JSON も保存する。圧縮 shard は局面 ID、元コーパスの shard digest、raw Console 出力、ラベル、digest を持つ。まず通常 Git で phase/batch 単位に保存し、保持した範囲を記録する。復元したディレクトリに対する `verify` は manifest と校正値、保存済み shard の局面 ID、合法手、ラベル、digest をオフラインで照合する。全量の保管を確かめる場合は `verify --complete` を使う。
 
 学習側は固定ラベル入力を明示指定する。選んだ局面集合に必要な全 shard が揃ってから学習を始める。既存 0054/0056 データと 0019 採用モデルはそのまま使用できる。0018 の予約局面は学習入力の選定時に除外する。
+
+## Phase 10 の採点 (0078)
+
+以下はコーパスの準備と測定の例。保存先は永続領域の絶対パスに置き換える。
+生成した phase 10 コーパスを、0058 の phase 9 入力と座標走査で全件照合する。
+
+```sh
+cargo build --release -p reversi-engine --example table32_opening_corpus
+enumerator=target/release/examples/table32_opening_corpus
+corpus_tool=tools/reversi-ai-training/table32_corpus.py
+phase9=data/table32-opening-corpus
+export PHASE10_CORPUS_ROOT=/absolute/path/phase10-corpus
+python3 "$corpus_tool" generate --enumerator "$enumerator" --last-phase 10 \
+  --phase9-root "$phase9" --root "$PHASE10_CORPUS_ROOT" --progress-every 128 \
+  --producer-rss-kib 524288
+python3 "$corpus_tool" verify --enumerator "$enumerator" \
+  --phase9-root "$phase9" --root "$PHASE10_CORPUS_ROOT"
+
+operator=tools/reversi-ai-training/run-table32-labels.sh
+receipt=/absolute/path/oracle-runtime/runtime.json
+bash "$operator" /absolute/path/phase10-benchmark-level21 benchmark "$receipt" \
+  --level 21 --count 100 --seed 78 --batch-size 100 --jobs 1 --children 16
+```
+
+比較には同じ seed と件数を使う。測定先にはコーパス ID、手番、root と指定範囲の全合法候補の
+探索出力を JSON で保存する。候補測定に `--reference /absolute/path/benchmark.json`
+を追加すると、同じ100局面の level 21 参照に対する MAE、符号、着手一致、regret、
+候補間の順位一致を集計する。候補値は着手後の相手視点を反転して比較する。
+GNU `/usr/bin/time` の最大 RSS は単一 Console の値で、並列実行時は全体の資源も確認する。
+保存容量の近似値は圧縮済み測定バッチの合計。初期化を含む wall time と Console の
+探索時間を別々に比較する。
+
+候補設定を採用した operator は `LABEL_LEVEL`、`LABEL_THREADS`、`LABEL_HASH_LEVEL`、
+`LABEL_BATCH_SIZE`、`LABEL_BATCH_TIMEOUT_SECONDS` を選んで `prepare` を実行する。
+同じ `PHASE10_CORPUS_ROOT` と `LABEL_LEVEL` で `run 10 10 [BATCH_START BATCH_STOP]` を実行し、
+完了後に `verify --complete` で全バッチをオフライン照合する。異なる設定の本番実行には
+別の `RUN_DIRECTORY` を使う。

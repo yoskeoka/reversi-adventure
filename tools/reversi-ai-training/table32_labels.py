@@ -543,9 +543,12 @@ def run(args):
     root = args.label_root
     corpus_manifest, corpus_digest = _corpus(args.corpus_root)
     manifest = _manifest(root, corpus_digest)
-    require(0 <= args.phase_start <= args.phase_end <= 9, "label phase range must be within 0..9")
+    phases = [row["phase"] for row in corpus_manifest["phases"]]
+    start = phases[0] if args.phase_start is None else args.phase_start
+    end = phases[-1] if args.phase_end is None else args.phase_end
+    require(phases[0] <= start <= end <= phases[-1], "label phase range is outside the corpus")
     all_batches = [(shard, batch) for shard, batch in _batches(corpus_manifest, manifest["settings"])
-                   if args.phase_start <= batch["phase"] <= args.phase_end]
+                   if start <= batch["phase"] <= end]
     stop = len(all_batches) if args.batch_stop is None else args.batch_stop
     require(0 <= args.batch_start < stop <= len(all_batches), "invalid label batch range")
     require(1 <= args.jobs <= 32, "jobs must be 1..32")
@@ -556,7 +559,7 @@ def run(args):
     attempt_manifest = {
         "producer_commit": None,
         "settings": {"label_manifest_digest": manifest["digest"], "jobs": args.jobs,
-                     "phase_start": args.phase_start, "phase_end": args.phase_end,
+                     "phase_start": start, "phase_end": end,
                      "batch_start": args.batch_start, "batch_stop": stop,
                      "total_positions": total, "total_batches": len(chosen), "resume": args.resume},
         "limits": {"wall_seconds": args.attempt_wall_seconds,
@@ -720,8 +723,8 @@ def main(argv=None):
     prepare_parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     prepare_parser.add_argument("--measure-per-phase", type=int, default=0)
     run_parser = commands.choices["run"]
-    run_parser.add_argument("--phase-start", type=int, default=0)
-    run_parser.add_argument("--phase-end", type=int, default=9)
+    run_parser.add_argument("--phase-start", type=int)
+    run_parser.add_argument("--phase-end", type=int)
     run_parser.add_argument("--batch-start", type=int, default=0)
     run_parser.add_argument("--batch-stop", type=int)
     run_parser.add_argument("--jobs", type=int, default=1)

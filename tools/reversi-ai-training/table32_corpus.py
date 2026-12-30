@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and independently verify the scored-input-free 0–9 placement corpus."""
+"""Build and independently verify the scored-input-free opening placement corpora."""
 from __future__ import annotations
 
 import argparse
@@ -19,6 +19,7 @@ from table32_process import progress_line
 
 VERSION = "reversi-table32-opening-corpus-v1"
 PHASE_COUNTS = (1, 1, 3, 14, 60, 322, 1773, 10649, 67245, 434029)
+PHASE10_COUNT = 2958586
 SHARD_SIZE = 4096
 ENGINE_LINE_BYTES = 38
 DEFAULT_RSS_KIB = 262144
@@ -79,17 +80,27 @@ def _position_id(phase, offset):
     return f"p{phase:02d}-{offset:06d}"
 
 
+def _phase_counts(last_phase):
+    if last_phase == 10:
+        return {10: PHASE10_COUNT}
+    return dict(enumerate(PHASE_COUNTS[:last_phase + 1]))
+
+
+def _shard(phase, count, offset):
+    length = min(SHARD_SIZE, count - offset)
+    return {
+        "phase": phase,
+        "path": f"shards/p{phase:02d}-{offset // SHARD_SIZE:03d}.jsonl.gz",
+        "count": length,
+        "first_id": _position_id(phase, offset),
+        "last_id": _position_id(phase, offset + length - 1),
+    }
+
+
 def _shards_through(last_phase):
-    for phase, count in enumerate(PHASE_COUNTS[:last_phase + 1]):
+    for phase, count in _phase_counts(last_phase).items():
         for offset in range(0, count, SHARD_SIZE):
-            length = min(SHARD_SIZE, count - offset)
-            yield {
-                "phase": phase,
-                "path": f"shards/p{phase:02d}-{offset // SHARD_SIZE:03d}.jsonl.gz",
-                "count": length,
-                "first_id": _position_id(phase, offset),
-                "last_id": _position_id(phase, offset + length - 1),
-            }
+            yield _shard(phase, count, offset)
 
 
 def _has_sha256(value):
@@ -113,13 +124,17 @@ def read_manifest(root):
     phases = manifest.get("phases")
     st.require(isinstance(phases, list) and 1 <= len(phases) <= len(PHASE_COUNTS),
                "invalid corpus phase inventory")
-    expected_shards = list(_shards_through(len(phases) - 1))
+    frontier_digest = manifest.get("phase9_manifest_sha256")
+    if frontier_digest is not None:
+        st.require(_has_sha256(frontier_digest) and len(phases) == 1, "invalid phase 9 frontier identity")
+    last_phase = 10 if frontier_digest else len(phases) - 1
+    expected_shards = list(_shards_through(last_phase))
     shards = manifest.get("shards")
     st.require(isinstance(shards, list) and len(shards) == len(expected_shards),
                "invalid corpus shard inventory")
     for shard, expected in zip(shards, expected_shards):
         _check_shard(shard, expected)
-    st.require(st.blob(manifest) == st.blob(_manifest(len(phases) - 1, shards)), "invalid corpus phase totals")
+    st.require(st.blob(manifest) == st.blob(_manifest(last_phase, shards, frontier_digest)), "invalid corpus phase totals")
     return manifest
 
 
@@ -140,10 +155,13 @@ def _row_key(row, expected_id, phase):
 def iter_shard(root, shard):
     """Return checked rows in order. No row leaves a failed shard."""
     phase = shard["phase"]
-    st.require(type(phase) is int and 0 <= phase < len(PHASE_COUNTS), "invalid shard phase")
-    expected = next((s for s in _shards_through(phase) if s["path"] == shard["path"]), None)
-    st.require(expected is not None, "unknown corpus shard path")
-    _check_shard(shard, expected)
+    counts = (*PHASE_COUNTS, PHASE10_COUNT)
+    st.require(type(phase) is int and 0 <= phase < len(counts), "invalid shard phase")
+    first = re.fullmatch(rf"p{phase:02d}-([0-9]{{6,}})", shard["first_id"])
+    st.require(first is not None, "invalid first corpus ID")
+    offset = int(first[1])
+    st.require(offset < counts[phase] and offset % SHARD_SIZE == 0, "invalid corpus shard offset")
+    _check_shard(shard, _shard(phase, counts[phase], offset))
     path = Path(root) / shard["path"]
     st.require(not path.is_symlink() and not path.parent.is_symlink()
                and path.is_file() and path.stat().st_size < 50 * 1024 * 1024
@@ -151,7 +169,6 @@ def iter_shard(root, shard):
     rows = []
     previous = (-1, -1, "")
     terminals = 0
-    offset = int(shard["first_id"].split("-")[-1])
     with gzip.open(path, "rb") as stream:
         for index in range(shard["count"]):
             line = stream.readline(160)
@@ -168,28 +185,33 @@ def iter_shard(root, shard):
     return iter(rows)
 
 
-def _manifest(last_phase, shards):
-    return st.seal({
+def _manifest(last_phase, shards, frontier_digest=None):
+    counts = _phase_counts(last_phase)
+    manifest = {
         "version": VERSION,
         "rules": RULES,
         "shard_size": SHARD_SIZE,
         "phases": [
             {"phase": phase, "count": count,
              "terminal_count": sum(s["terminal_count"] for s in shards if s["phase"] == phase)}
-            for phase, count in enumerate(PHASE_COUNTS[:last_phase + 1])
+            for phase, count in counts.items()
         ],
-        "total_count": sum(PHASE_COUNTS[:last_phase + 1]),
+        "total_count": sum(counts.values()),
         "shards": shards,
-    })
+    }
+    if frontier_digest is not None:
+        manifest["phase9_manifest_sha256"] = frontier_digest
+    return st.seal(manifest)
 
 
 def _frontier(enumerator, mode, phase, prior):
     process = subprocess.run([str(enumerator), mode, str(phase)], input=prior,
                              capture_output=True, check=True)
     output = process.stdout
-    if len(output) != ENGINE_LINE_BYTES * PHASE_COUNTS[phase]:
+    expected = (*PHASE_COUNTS, PHASE10_COUNT)[phase]
+    if len(output) != ENGINE_LINE_BYTES * expected:
         count = output.count(b"\n")
-        raise training.TrainingError(f"{mode} phase {phase}: expected {PHASE_COUNTS[phase]} positions, got {count}")
+        raise training.TrainingError(f"{mode} phase {phase}: expected {expected} positions, got {count}")
     return output
 
 
@@ -249,18 +271,28 @@ def _attempt_progress(attempt, phase, completed, total):
                                           "completed": completed, "total": total})
 
 
-def generate(root, enumerator, last_phase, *, attempt, progress_every=1):
+def _phase9_frontier(root):
+    manifest = read_manifest(root)
+    st.require(manifest["phases"][-1]["phase"] == 9, "phase 10 requires a complete phase 9 corpus")
+    return b"".join(_engine_line(row) for shard in manifest["shards"] if shard["phase"] == 9
+                    for row in iter_shard(root, shard))
+
+
+def generate(root, enumerator, last_phase, *, attempt, progress_every=1, phase9_root=None, frontier_digest=None):
     """Replay saved shard prefix and append immutable completed shards."""
     root, enumerator = Path(root), Path(enumerator).resolve(strict=True)
+    st.require((last_phase == 10) == bool(phase9_root) == bool(frontier_digest),
+               "phase 10 generation requires the phase 9 frontier and its manifest digest")
     started = time.monotonic()
     shards = list(_shards_through(last_phase))
     saved = _saved(root, shards)
-    complete, prior = len(saved), b""
+    complete = len(saved)
+    prior = _phase9_frontier(phase9_root) if phase9_root else b""
     phase = shards[complete]["phase"] if complete < len(shards) else last_phase
     _attempt_progress(attempt, phase, complete, len(shards))
     _progress(started, phase, "shard", complete, len(shards), "started")
     try:
-        for phase in range(last_phase + 1):
+        for phase in _phase_counts(last_phase):
             units = [shard for shard in shards if shard["phase"] == phase]
             _attempt_progress(attempt, phase, complete, len(shards))
             if all(_checkpoint(root, shard).exists() for shard in units):
@@ -286,7 +318,7 @@ def generate(root, enumerator, last_phase, *, attempt, progress_every=1):
                 _attempt_progress(attempt, phase, complete, len(shards))
                 _progress(started, phase, "shard", complete, len(shards), "saved", progress_every)
             prior = frontier
-        manifest = _manifest(last_phase, saved)
+        manifest = _manifest(last_phase, saved, frontier_digest)
         st.atomic(root / "manifest.json", manifest, once=True)
     except BaseException:
         _progress(started, phase, "shard", complete, len(shards), "stopped")
@@ -294,18 +326,31 @@ def generate(root, enumerator, last_phase, *, attempt, progress_every=1):
     return manifest
 
 
-def verify(root, enumerator):
+def verify(root, enumerator, phase9_root=None):
     manifest = read_manifest(root)
     root = Path(root)
     st.require({path.relative_to(root).as_posix() for path in (root / "shards").iterdir()}
                == {shard["path"] for shard in manifest["shards"]}, "corpus shard inventory differs")
     enumerator = Path(enumerator).resolve(strict=True)
-    prior = b""
-    for phase in range(len(manifest["phases"])):
+    frontier_digest = manifest.get("phase9_manifest_sha256")
+    st.require(bool(frontier_digest) == bool(phase9_root), "phase 10 verification requires --phase9-root")
+    if phase9_root:
+        st.require(training.sha256_file(phase9_root / "manifest.json") == frontier_digest,
+                   "phase 9 frontier manifest changed")
+        verify(phase9_root, enumerator)
+    prior = _phase9_frontier(phase9_root) if phase9_root else b""
+    for phase in (entry["phase"] for entry in manifest["phases"]):
         regenerated = _frontier(enumerator, "scalar", phase, prior)
-        actual = b"".join(_engine_line(row) for shard in manifest["shards"] if shard["phase"] == phase
-                          for row in iter_shard(root, shard))
-        st.require(regenerated == actual, f"independent corpus replay differs at phase {phase}")
+        offset = 0
+        for shard in manifest["shards"]:
+            if shard["phase"] != phase:
+                continue
+            actual = b"".join(_engine_line(row) for row in iter_shard(root, shard))
+            stop = offset + len(actual)
+            st.require(regenerated[offset:stop] == actual,
+                       f"independent corpus replay differs at phase {phase}: {shard['path']}")
+            offset = stop
+        st.require(offset == len(regenerated), f"independent corpus size differs at phase {phase}")
         prior = regenerated
     return manifest
 
@@ -318,7 +363,8 @@ def main():
     for command in (build, check):
         command.add_argument("--root", required=True, type=Path)
         command.add_argument("--enumerator", required=True, type=Path)
-    build.add_argument("--last-phase", type=int, choices=range(len(PHASE_COUNTS)), default=9)
+        command.add_argument("--phase9-root", type=Path)
+    build.add_argument("--last-phase", type=int, choices=range(len(PHASE_COUNTS) + 1), default=9)
     build.add_argument("--resume", action="store_true")
     build.add_argument("--progress-every", type=int, default=1)
     build.add_argument("--attempt-wall-seconds", type=int, default=43200)
@@ -327,7 +373,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "verify":
-            manifest = verify(args.root, args.enumerator)
+            manifest = verify(args.root, args.enumerator, args.phase9_root)
         else:
             from table32_process import supervise
 
@@ -335,12 +381,18 @@ def main():
                        and args.producer_rss_kib > 0 and args.child_rss_kib > 0,
                        "invalid corpus attempt limit")
             enumerator = args.enumerator.resolve(strict=True)
+            st.require((args.last_phase == 10) == bool(args.phase9_root),
+                       "only --last-phase 10 requires --phase9-root")
+            frontier_digest = (training.sha256_file(args.phase9_root / "manifest.json")
+                               if args.phase9_root else None)
             generation = {
                 "producer_commit": None,
                 "settings": {"version": VERSION, "enumerator": st.pin(enumerator), "last_phase": args.last_phase},
                 "limits": {"wall_seconds": 43200, "producer_rss_kib": DEFAULT_RSS_KIB,
                            "child_rss_kib": DEFAULT_RSS_KIB},
             }
+            if frontier_digest is not None:
+                generation["settings"]["phase9_manifest_sha256"] = frontier_digest
             if args.resume:
                 actual = st.read(args.root / "generation.json")
                 st.require(actual == generation, "corpus generation settings changed")
@@ -350,7 +402,8 @@ def main():
             if not (args.root / "manifest.json").exists():
                 supervise(args.root, generation,
                           lambda attempt: generate(args.root, enumerator, args.last_phase,
-                                                   attempt=attempt, progress_every=args.progress_every),
+                                                   attempt=attempt, progress_every=args.progress_every,
+                                                   phase9_root=args.phase9_root, frontier_digest=frontier_digest),
                           progress_every=args.progress_every, attempt_wall_seconds=args.attempt_wall_seconds,
                           attempt_rss_limits={"producer_rss_kib": args.producer_rss_kib,
                                               "child_rss_kib": args.child_rss_kib})
