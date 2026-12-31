@@ -835,7 +835,7 @@ class ResumableTests(unittest.TestCase):
         self.assertEqual(len(completed_report["games"]), 8)
         path = next(self.checkpoints.glob("game-*.json"))
         saved = whole_game.read_canonical(path)
-        saved["game_id"] = "opening-4-seat1"
+        saved["game_id"] += "-corrupted"
         whole_game.atomic_write(path, saved)
         manifest_digest = "a" * 64
         with patch.object(whole_game, "Seat") as seat, self.assertRaisesRegex(
